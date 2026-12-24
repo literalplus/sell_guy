@@ -19,13 +19,18 @@ React frontend and Rust API; the API serves the compiled frontend in production.
 ### Devcontainer (PostgreSQL included)
 
 1. Copy `.env.example` to `.env` and enter the Authentik issuer, client ID, and
-   audience. The devcontainer starts a PostgreSQL 18 container with a local-only
+   audience. The devcontainer starts a PostgreSQL 19 container with a local-only
    development role/database and applies migrations after creating the workspace.
 
 2. Open the repository in VS Code and choose **Reopen in Container**. The
    workspace exposes the Vite app at `http://localhost:4200` and API at
    `http://localhost:8080`; the PostgreSQL container is also published at
    `localhost:5433` for host-side tools.
+
+   PostgreSQL major versions use separate local volumes. The current v19
+   devcontainer uses `sell-guy-postgres-v19`; an existing v18 volume is left
+   untouched. To retain v18 development data, dump it with PostgreSQL 18 tools
+   and restore it into v19 rather than reusing the old data directory.
 
 3. Start the backend in the devcontainer: `npm run dev` - Important: Use the frontend (4200) instead of backend for local development, e.g. the login and live reloading won't work on 8080
 
