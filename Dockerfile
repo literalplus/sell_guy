@@ -31,6 +31,7 @@ RUN apk add --no-cache ca-certificates libgcc && addgroup -S app && adduser -S -
 WORKDIR /app
 COPY --from=backend-build /workspace/apps/api/target/release/sell-guy-api /usr/local/bin/sell-guy-api
 COPY --from=frontend-build /workspace/apps/web/dist /app/static
+RUN chmod -R a+rX /app/static
 ENV API_HOST=0.0.0.0 API_PORT=8080 STATIC_DIR=/app/static
 EXPOSE 8080
 USER app
