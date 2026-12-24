@@ -19,6 +19,10 @@ deploying, or extending the current rewrite. The product decisions in
   parameter.
 - One operator/browser profile is expected at a time. Product data is global;
   cash balance and its ledger belong to one browser's IndexedDB.
+- Product colors and ordering are shared catalog settings. "Earned today" is
+  calculated from this browser's local ledger entries for the local calendar
+  day; it includes sales, donations, cart reversals, and manual withdrawals,
+  but ignores cash-balance setting entries. It is not a shared/server report.
 - The production OCI image is built with Podman in this environment. The image
   uses the conventional `Dockerfile` filename but does not require the Docker
   engine.
@@ -48,6 +52,9 @@ deploying, or extending the current rewrite. The product decisions in
   backed up, synchronized, or available from another browser/device. Clearing
   browser storage loses it. Server invoices remain in PostgreSQL, but there is
   intentionally no invoice history/report UI.
+- **Session recovery depends on OIDC refresh-token support.** The app attempts
+  silent refresh first. If it fails, the operator can explicitly confirm a full
+  sign-in; unsaved cart state remains in browser storage during that redirect.
 - **Offline operation requires the already-loaded page.** Catalog edits require
   a server connection; the catalog is not live-updated after checkout has
   loaded. Offline refresh/PWA caching are intentionally absent.

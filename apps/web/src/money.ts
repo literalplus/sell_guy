@@ -1,3 +1,5 @@
+import type { LedgerEntry } from './types';
+
 export function parseCurrencyToCents(input: string, allowZero = false): number | null {
   const value = input.trim();
   if (!/^(?:0|[1-9]\d*)(?:[.,]\d{1,2})?$/.test(value)) return null;
@@ -28,4 +30,17 @@ export function totals(lines: { kind: string; unit_amount_cents: number; quantit
 
 export function changeDue(receivedCents: number, dueCents: number): number {
   return receivedCents - dueCents;
+}
+
+export function todayTakings(entries: LedgerEntry[], now = new Date()): number {
+  const today = localDateKey(now);
+  return entries.reduce((sum, entry) => (
+    localDateKey(new Date(entry.created_at)) === today && entry.reason !== 'manual_set'
+      ? sum + entry.delta_cents
+      : sum
+  ), 0);
+}
+
+function localDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }

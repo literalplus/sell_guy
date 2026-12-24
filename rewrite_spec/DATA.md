@@ -21,7 +21,7 @@ Each `CartLine` has:
 - `unit_amount_cents` strictly greater than zero and positive whole `quantity` (donations use quantity 1, with the entered donation as their amount).
 - Derived `line_total_cents = unit_amount_cents * quantity`.
 
-Catalog and custom lines are chargeable. Donation lines are not chargeable. Keep distinct custom entries at different prices as separate lines. Derive:
+Catalog and custom lines are chargeable. Donation lines are not chargeable. Keep distinct custom entries at different prices as separate lines. Products also store a supported Tailwind palette color name (shade 300 is used by the checkout tile; default `olive`) alongside their catalog order. Derive:
 
 - `chargeable_total_cents`: sum of product and custom line totals.
 - `donation_total_cents`: sum of donation line totals.

@@ -82,16 +82,23 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const uploadInProgress = useRef(false);
   const [productDraft, setProductDraft] = useState<Product | null>(null);
-  const [productForm, setProductForm] = useState({ name: '', display_name: '', price: '', position: '14', enabled: true });
+  const [productForm, setProductForm] = useState(initialProductForm);
   const [productError, setProductError] = useState('');
+  const [now, setNow] = useState(() => new Date());
 
   const identityEmail = user?.profile.email ?? state?.email ?? null;
   const sums = useMemo(() => totals(state?.active_cart.lines ?? []), [state?.active_cart.lines]);
+  const takingsToday = useMemo(() => todayTakings(state?.ledger ?? [], now), [state?.ledger, now]);
   const pendingCount = state?.pending.filter(item => item.status === 'queued').length ?? 0;
   const addReceivedDenomination = (cents: number) => {
     const total = (parseCurrencyToCents(received, true) ?? 0) + cents;
     if (Number.isSafeInteger(total)) setReceived(`${Math.floor(total / 100)},${String(total % 100).padStart(2, '0')}`);
   };
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     loadState().then(setState).catch(error => setLoadingError(`Browser storage could not be opened: ${String(error)}`));
@@ -435,10 +442,11 @@ export default function App() {
         await commit(current => recordDrawerChange(current, -cents, 'manual_subtract', identityEmail));
       } else {
         const kind = dialogMode;
-        await commitCartEdit(current => {
+        if (kind === 'donation') await addDonation(cents);
+        else await commitCartEdit(current => {
           const cartUuid = current.active_cart.cart_uuid;
-          const line: CartLine = { id: newId(), kind, product_id: null, description: kind === 'custom' ? 'Sonstiger Artikel' : 'Spende', unit_amount_cents: cents, quantity: 1, line_total_cents: cents };
-          return { ...addLedgerDelta(current, cents, kind === 'custom' ? 'sale' : 'donation', cartUuid), active_cart: { ...current.active_cart, lines: [...current.active_cart.lines, line] } };
+          const line: CartLine = { id: newId(), kind, product_id: null, description: 'Sonstiger Artikel', unit_amount_cents: cents, quantity: 1, line_total_cents: cents };
+          return { ...addLedgerDelta(current, cents, 'sale', cartUuid), active_cart: { ...current.active_cart, lines: [...current.active_cart.lines, line] } };
         });
       }
       setDialogMode(null); setStatus(dialogMode === 'manual-subtract' ? 'Drawer adjustment saved' : 'Item added');
@@ -667,12 +675,20 @@ export default function App() {
                 <div className="flex items-center justify-between border-t pt-2"><div className="flex items-center gap-1"><span className="font-semibold">Cash amount due</span><Button type="button" aria-label="Show chargeable total and donations" title="Show chargeable total and donations" size="icon" variant="ghost" className="h-9 w-9 touch-manipulation text-muted-foreground" onClick={() => setSaleDetailsOpen(true)}><Info size={17}/></Button></div><span className="text-4xl font-bold tabular-nums">{formatMoney(sums.due)}</span></div>
                 <div className="grid gap-2 pt-2 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-3"><div className="flex min-w-0 items-center justify-start gap-2"><label htmlFor="received" className="text-sm text-muted-foreground">Amount received <kbd className="keyboard-shortcut ml-1 rounded bg-muted px-1.5 py-0.5 text-xs">F2</kbd></label><Button type="button" size="icon" variant={cashDenominationsOpen ? 'secondary' : 'outline'} aria-label={cashDenominationsOpen ? 'Close quick cash input' : 'Open quick cash input'} aria-pressed={cashDenominationsOpen} title={cashDenominationsOpen ? 'Close quick cash input' : 'Open quick cash input'} data-cash-toggle className="h-12 w-12 shrink-0 touch-manipulation" onClick={() => setCashDenominationsOpen(open => !open)}><Banknote size={20}/></Button></div><div className="relative w-full sm:w-36"><Input ref={receivedInputRef} id="received" inputMode="decimal" placeholder="0,00" aria-keyshortcuts="F2" className="h-11 w-full pl-10 text-right tabular-nums" value={received} onFocus={() => setCashDenominationsOpen(true)} onBlur={event => { if (!(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest('[data-cash-denominations], [data-cash-toggle]'))) setCashDenominationsOpen(false); }} onChange={event => setReceived(event.target.value)}/>{received !== '' && <button type="button" aria-label="Clear amount received" title="Clear amount received" onPointerDown={event => event.preventDefault()} onClick={() => { setReceived(''); receivedInputRef.current?.focus(); }} className="absolute left-1 top-1/2 grid h-8 w-8 -translate-y-1/2 touch-manipulation place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X size={15}/></button>}</div></div>
                 {received !== '' && <div aria-live="polite" className={`flex justify-between rounded-md p-2 text-sm font-semibold ${receivedCents === null || (change ?? 0) < 0 ? 'bg-destructive/10 text-destructive' : 'bg-emerald-100 text-emerald-900'}`}><span>{receivedCents === null ? 'Enter a valid amount' : change! < 0 ? 'Insufficient amount' : 'Change due'}</span><span>{receivedCents !== null && formatMoney(change!)}</span></div>}
+                {receivedCents !== null && change !== null && change > 0 && <Button type="button" variant="outline" className="h-12 w-full touch-manipulation border-emerald-700/40 bg-emerald-50 text-emerald-950 hover:bg-emerald-100" onClick={async () => {
+                  try {
+                    await addDonation(change);
+                    setReceived('');
+                    setCashDenominationsOpen(false);
+                    setStatus(`${formatMoney(change)} change added as a donation`);
+                  } catch (error) { setStatus(`Donation was not saved: ${message(error)}`); }
+                }}>Passt scho — {formatMoney(change)} als Spende</Button>}
                 <div className="grid grid-cols-2 gap-2 pt-2"><Button className="h-12 touch-manipulation" variant="outline" onClick={() => void discardCart()} disabled={state.active_cart.lines.length === 0}>Verwerfen</Button><Button className="h-12 touch-manipulation" onClick={() => void saveSale()} disabled={state.active_cart.lines.length === 0}><ArrowDownToLine size={17}/> Speichern</Button></div>
                 <div className="flex min-h-5 items-center justify-between gap-3 text-xs text-muted-foreground"><p className="min-w-0" aria-live="polite">{status}</p><span className="shrink-0">Sale ID <span className="font-mono">{state.active_cart.cart_uuid.slice(0, 8)}</span></span></div>
               </div>
             </CardContent>
           </Card>
-          <div className="mt-3 flex items-center justify-between rounded-lg border bg-card px-4 py-3 text-sm"><span className="text-muted-foreground">Cash drawer balance</span><span className="font-semibold tabular-nums">{formatMoney(state.cash_balance_cents)}</span></div>
+          <div className="mt-3 grid gap-2 rounded-lg border bg-card px-4 py-3 text-sm sm:grid-cols-2"><div className="flex items-center justify-between gap-3"><span className="text-muted-foreground">Cash drawer balance</span><span className="font-semibold tabular-nums">{formatMoney(state.cash_balance_cents)}</span></div><div className="flex items-center justify-between gap-3"><span className="text-muted-foreground">Earned today</span><span className="font-semibold tabular-nums">{formatMoney(takingsToday)}</span></div></div>
         </section>
       </div>}
 
@@ -693,7 +709,7 @@ export default function App() {
 
       {view === 'ledger' && <section className="mx-auto max-w-5xl space-y-5">
         <div><p className="text-sm font-medium text-primary">CASH DRAWER</p><h1 className="mt-1 text-2xl font-bold">Balance & audit</h1><p className="mt-1 text-muted-foreground">Ledger entries are stored locally in this browser profile.</p></div>
-        <Card><CardContent className="flex flex-wrap items-center justify-between gap-4 p-6"><div><p className="text-sm text-muted-foreground">Current balance</p><p className="mt-1 text-3xl font-bold tabular-nums">{formatMoney(state.cash_balance_cents)}</p></div><div className="flex gap-2"><Button variant="outline" onClick={() => openAmountDialog('manual-set')}>Set balance</Button><Button variant="outline" onClick={() => openAmountDialog('manual-subtract')}>Subtract</Button></div></CardContent></Card>
+        <Card><CardContent className="flex flex-wrap items-center justify-between gap-4 p-6"><div className="grid gap-4 sm:grid-cols-2"><div><p className="text-sm text-muted-foreground">Current balance</p><p className="mt-1 text-3xl font-bold tabular-nums">{formatMoney(state.cash_balance_cents)}</p></div><div><p className="text-sm text-muted-foreground">Earned today</p><p className="mt-1 text-3xl font-bold tabular-nums">{formatMoney(takingsToday)}</p></div></div><div className="flex gap-2"><Button variant="outline" onClick={() => openAmountDialog('manual-set')}>Set balance</Button><Button variant="outline" onClick={() => openAmountDialog('manual-subtract')}>Subtract</Button></div></CardContent></Card>
         <Card><CardHeader><CardTitle>Drawer history</CardTitle></CardHeader><CardContent className="p-0"><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-y bg-muted/50"><tr><th className="p-3">Time</th><th className="p-3">Reason</th><th className="p-3">Operator</th><th className="p-3 text-right">Change</th><th className="p-3 text-right">Balance</th></tr></thead><tbody>{[...state.ledger].reverse().map(entry => <tr key={entry.id} className="border-b last:border-0"><td className="whitespace-nowrap p-3">{new Date(entry.created_at).toLocaleString()}</td><td className="p-3">{entry.reason.replaceAll('_', ' ')}</td><td className="p-3">{entry.email ?? '—'}</td><td className={`p-3 text-right tabular-nums ${entry.delta_cents < 0 ? 'text-destructive' : 'text-emerald-700'}`}>{entry.delta_cents > 0 ? '+' : ''}{formatMoney(entry.delta_cents)}</td><td className="p-3 text-right tabular-nums">{formatMoney(entry.resulting_balance_cents)}</td></tr>)}</tbody></table>{state.ledger.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">No drawer activity yet.</p>}</div></CardContent></Card>
         {state.pending.length > 0 && <Card><CardHeader><div className="flex items-center justify-between gap-3"><CardTitle>Invoice upload queue</CardTitle><Button size="sm" variant="outline" disabled={!online || !user} onClick={() => void tryUpload(state)}>Retry uploads</Button></div></CardHeader><CardContent><ul className="space-y-2">{state.pending.map(item => <li key={item.snapshot.cart_uuid} className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 text-sm"><span><span className="font-mono">{item.snapshot.cart_uuid.slice(0, 8)}</span><span className="ml-3">{item.status === 'blocked' ? 'Blocked' : 'Waiting to upload'}</span>{item.message && <span className="ml-2 text-destructive">{item.message}</span>}</span><span>{formatMoney(item.snapshot.chargeable_total_cents)} chargeable</span></li>)}</ul></CardContent></Card>}
       </section>}
