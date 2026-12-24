@@ -9,7 +9,7 @@ React frontend and Rust API; the API serves the compiled frontend in production.
 
 ## Requirements
 
-- Node.js 20+ and pnpm 9+
+- Node.js 22 and pnpm 12.30.1
 - Rust stable (the backend uses SQLx)
 - PostgreSQL 15+; use a dedicated database and user on your shared instance
 - Podman for local OCI images/containers (Docker-compatible commands are not assumed)
@@ -43,6 +43,9 @@ so the extension can find `podman-compose`, or install that provider on the host
 Enter the pinned toolchain with `nix --extra-experimental-features 'nix-command flakes' develop`.
 It provides Node.js, pnpm 12.30.1, Rust, PostgreSQL tools, Podman/Podman Compose,
 and Kubernetes Helm.
+The Nix shell and v5 devcontainer use Node.js 22; the Docker image's frontend
+build stage uses Node.js 26. Keep `@types/node` aligned with the Node 22
+development runtime rather than typing local tooling against newer Node APIs.
 For a local development database (skip this when using the shared instance),
 start PostgreSQL with:
 
