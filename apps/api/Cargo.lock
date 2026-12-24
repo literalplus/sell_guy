@@ -1503,7 +1503,6 @@ dependencies = [
  "axum",
  "chrono",
  "dotenvy",
- "http",
  "jsonwebtoken",
  "reqwest",
  "serde",
