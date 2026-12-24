@@ -103,7 +103,13 @@ the chart values managed by ArgoCD. Database migrations run at application
 startup; SQLx tracks applied migrations and the catalog seed does not overwrite
 operator edits.
 
-Push the image using `./push.sh` (arm multiarch).
+The GitHub Actions workflow builds and pushes multi-platform images to Zot for
+pushes to `main` and pull requests from branches in this repository (fork pull
+requests are skipped). Configure the repository Actions secrets
+`ZOT_USERNAME` and `ZOT_PASSWORD` with an account allowed to publish images.
+Main builds publish `latest`, `main`, and a commit-SHA tag; pull requests
+publish `pr-<number>` and a commit-SHA tag. For manual multi-architecture
+publishing, use `./push.sh`.
 
 See [docs/configuration.md](docs/configuration.md) for runtime configuration,
 migration, and deployment details. See [CAVEATS.md](CAVEATS.md) for current
