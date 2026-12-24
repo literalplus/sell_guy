@@ -44,8 +44,9 @@ Enter the pinned toolchain with `nix --extra-experimental-features 'nix-command 
 It provides Node.js, pnpm 12.30.1, Rust, PostgreSQL tools, Podman/Podman Compose,
 and Kubernetes Helm.
 The Nix shell and v5 devcontainer use Node.js 22; the Docker image's frontend
-build stage uses Node.js 26. Keep `@types/node` aligned with the Node 22
-development runtime rather than typing local tooling against newer Node APIs.
+build stage uses Node.js 26. `@types/node` is currently v26 to match the image
+builder, so keep code on APIs available in Node 22 until the development runtimes
+are upgraded as well.
 For a local development database (skip this when using the shared instance),
 start PostgreSQL with:
 
