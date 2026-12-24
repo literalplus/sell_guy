@@ -25,6 +25,8 @@ jobs:
     container:
       image: gcr.io/kaniko-project/executor:v1.24.0-debug
       options: --entrypoint ""
+      env:
+        PATH: /busybox:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     defaults:
       run:
         shell: sh
