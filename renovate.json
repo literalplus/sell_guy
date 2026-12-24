@@ -6,9 +6,10 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^Dockerfile$/"],
+      "managerFilePatterns": ["/^Dockerfile$/", "/^\\.devcontainer\\/Dockerfile$/"],
       "matchStrings": [
-        "corepack prepare pnpm@(?<currentValue>\\d+\\.\\d+\\.\\d+) --activate"
+        "corepack prepare pnpm@(?<currentValue>\\d+\\.\\d+\\.\\d+) --activate",
+        "npm install --global --allow-scripts=pnpm pnpm@(?<currentValue>\\d+\\.\\d+\\.\\d+)"
       ],
       "depNameTemplate": "pnpm",
       "packageNameTemplate": "pnpm",
