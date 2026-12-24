@@ -192,6 +192,11 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn jsonwebtoken_crypto_provider_is_configured() {
+        assert!(jsonwebtoken::crypto::CryptoProvider::try_get_default().is_some());
+    }
+
+    #[test]
     fn unknown_kid_refresh_is_limited_to_one_per_interval() {
         let last_refresh = Instant::now();
 

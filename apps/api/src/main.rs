@@ -42,6 +42,10 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    if jsonwebtoken::crypto::CryptoProvider::try_get_default().is_none() {
+        anyhow::bail!("jsonwebtoken must have exactly one crypto provider enabled");
+    }
+
     let command = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "serve".to_owned());
