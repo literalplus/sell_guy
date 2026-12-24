@@ -27,7 +27,7 @@ jobs:
       options: --entrypoint ""
     defaults:
       run:
-        shell: /busybox/sh -e {0}
+        shell: sh
     steps:
       - name: Build and push image to Zot
         env:
