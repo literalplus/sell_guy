@@ -77,9 +77,10 @@ deploying, or extending the current rewrite. The product decisions in
 - Add production image scanning/signing and pin image references by digest in
   the ArgoCD-managed values. The chart intentionally leaves repository/tag and
   environment-specific URLs configurable.
-- Pin the Nix package set with a flake/lock file if reproducibility across
-  developer machines becomes important; the current `shell.nix` uses the
-  caller's `<nixpkgs>` channel.
+- The Nix development shell is pinned by `flake.lock`; Renovate tracks its
+  nixpkgs input and the pnpm source tag alongside the project package-manager
+  version. It currently targets x86_64/aarch64 Linux and Apple Silicon macOS;
+  the selected nixpkgs release no longer supports Intel macOS.
 
 ## Not included by design
 

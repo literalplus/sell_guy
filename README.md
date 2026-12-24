@@ -34,15 +34,15 @@ The devcontainer uses the Podman-compatible Compose setup in
 `podman-compose` for the Dev Containers extension. On a systemd user session,
 the Podman API socket can be started with
 `systemctl --user enable --now podman.socket`. Make sure the Authentik issuer in
-`.env` is reachable from inside the workspace container. Launch VS Code from
-`nix-shell` so the extension can find `podman-compose`, or install that provider
-on the host.
+`.env` is reachable from inside the workspace container. Launch VS Code from a
+Nix development shell (`nix --extra-experimental-features 'nix-command flakes' develop`)
+so the extension can find `podman-compose`, or install that provider on the host.
 
 ### Local shell
 
-Enter the toolchain with `nix-shell`. It provides Node/Corepack, Rust, PostgreSQL
-tools, Podman/Podman Compose, and Kubernetes Helm. pnpm 12 uses a native
-executable; on NixOS without `nix-ld`, run pnpm commands from the devcontainer.
+Enter the pinned toolchain with `nix --extra-experimental-features 'nix-command flakes' develop`.
+It provides Node.js, pnpm 12.30.1, Rust, PostgreSQL tools, Podman/Podman Compose,
+and Kubernetes Helm.
 For a local development database (skip this when using the shared instance),
 start PostgreSQL with:
 
@@ -55,9 +55,9 @@ podman run --name sell-guy-postgres \
 Then run:
 
 ```sh
-corepack pnpm@12.16.1 install
-corepack pnpm@12.16.1 db:migrate
-corepack pnpm@12.16.1 dev
+pnpm install
+pnpm db:migrate
+pnpm dev
 ```
 
 ### Manual setup

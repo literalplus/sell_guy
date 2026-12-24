@@ -5,8 +5,9 @@
 - Follow `rewrite_spec/` as the behavior source of truth. Keep money in integer
   cents, preserve IndexedDB transactionality, and keep invoice retries immutable
   and idempotent.
-- Enter `nix-shell` before development and verification commands; it provides
-  Node.js and pnpm. Run pnpm directly inside the shell.
+- Enter `nix --extra-experimental-features 'nix-command flakes' develop` before
+  development and verification commands; it provides Node.js and the
+  project-pinned pnpm. Run pnpm directly inside the shell.
 - Run `pnpm test`, `pnpm lint`, and `pnpm build` for application changes. Run
   `helm lint deploy/helm/sell-guy` for chart changes.
 - PostgreSQL changes belong in tracked SQLx migrations. The app uses an existing

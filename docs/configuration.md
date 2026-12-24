@@ -104,7 +104,12 @@ development-only database role. In a Podman environment, the Dev Containers
 client must use Podman as its Docker-compatible CLI and a Compose provider such
 as `podman compose`/`podman-compose`. See the repository README for setup steps.
 
-For a non-container local toolchain, use `nix-shell` from the repository root;
-the `shell.nix` environment includes Node/Corepack, Rust, PostgreSQL, Podman, and
-Kubernetes Helm. Further implementation assumptions and known follow-up work are
-recorded in [`CAVEATS.md`](../CAVEATS.md).
+For a non-container local toolchain, run this from the repository root:
+
+```sh
+nix --extra-experimental-features 'nix-command flakes' develop
+```
+
+The pinned development shell includes Node.js, pnpm, Rust, PostgreSQL, Podman
+(on Linux), and Kubernetes Helm. Further implementation assumptions and known
+follow-up work are recorded in [`CAVEATS.md`](../CAVEATS.md).
