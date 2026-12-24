@@ -105,7 +105,9 @@ operator edits.
 
 The GitHub Actions workflow builds and pushes `linux/arm64` images to Zot for
 pushes to `main` and pull requests from branches in this repository (fork pull
-requests are skipped). Configure the repository Actions secrets
+requests are skipped). The Kaniko job builds directly from the triggering Git
+ref, so it does not need a checkout action in the runner container. Configure
+the repository Actions secrets
 `ZOT_USERNAME` and `ZOT_PASSWORD` with an account allowed to publish images.
 Main builds publish `latest`, `main`, and a commit-SHA tag; pull requests
 publish `pr-<number>` and a commit-SHA tag. For manual multi-architecture

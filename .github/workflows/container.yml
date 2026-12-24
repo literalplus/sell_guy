@@ -25,24 +25,12 @@ jobs:
     container:
       image: gcr.io/kaniko-project/executor:v1.24.0-debug
       options: --entrypoint ""
+    defaults:
+      run:
+        shell: /busybox/sh -e {0}
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Generate image tags
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: registry.lit.plus/sell-guy
-          tags: |
-            type=sha,format=long
-            type=ref,event=branch
-            type=ref,event=pr
-            type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
       - name: Build and push image to Zot
         env:
-          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
           ZOT_REGISTRY: registry.lit.plus
           ZOT_USERNAME: ${{ secrets.ZOT_USERNAME }}
           ZOT_PASSWORD: ${{ secrets.ZOT_PASSWORD }}
@@ -57,15 +45,22 @@ jobs:
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' \
             "$ZOT_REGISTRY" "$auth" > /kaniko/.docker/config.json
 
-          set --
-          while IFS= read -r image; do
-            [ -n "$image" ] && set -- "$@" --destination "$image"
-          done <<EOF
-          ${IMAGE_TAGS}
-          EOF
+          image="$ZOT_REGISTRY/sell-guy"
+          set -- --destination "$image:sha-$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            [ "$GITHUB_REF" = refs/heads/main ]
+            set -- "$@" --destination "$image:main" --destination "$image:latest"
+          else
+            pr_number=${GITHUB_REF#refs/pull/}
+            pr_number=${pr_number%/merge}
+            case "$pr_number" in
+              ''|*[!0-9]*) echo "Unexpected pull request ref: $GITHUB_REF" >&2; exit 1 ;;
+            esac
+            set -- "$@" --destination "$image:pr-$pr_number"
+          fi
 
           /kaniko/executor \
-            --context "$GITHUB_WORKSPACE" \
-            --dockerfile "$GITHUB_WORKSPACE/Dockerfile" \
+            --context "git://github.com/${GITHUB_REPOSITORY}.git#${GITHUB_REF}#${GITHUB_SHA}" \
+            --dockerfile Dockerfile \
             --customPlatform linux/arm64 \
             "$@"
