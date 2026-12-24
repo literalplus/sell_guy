@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { User } from 'oidc-client-ts';
-import { accessTokenFor, createUserManager, startOidcStateCleanup } from './auth';
+import { accessTokenFor, createUserManager, startOidcStateCleanup, tryRefreshSession } from './auth';
 
 afterEach(() => vi.useRealTimers());
 
@@ -78,6 +78,26 @@ describe('access token refresh', () => {
     const manager = { getUser: vi.fn().mockResolvedValue(current), signinSilent } as never;
 
     await expect(accessTokenFor(manager)).resolves.toBeNull();
+    expect(signinSilent).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a session silently when a refresh token is available', async () => {
+    const refreshed = { access_token: 'fresh-token', expires_at: Date.now() / 1000 + 60 };
+    const signinSilent = vi.fn().mockResolvedValue(refreshed);
+    const manager = {
+      getUser: vi.fn().mockResolvedValue({ refresh_token: 'refresh' }),
+      signinSilent,
+    } as never;
+
+    await expect(tryRefreshSession(manager)).resolves.toBe(refreshed);
+    expect(signinSilent).toHaveBeenCalledOnce();
+  });
+
+  it('does not attempt silent signin when there is no refresh token', async () => {
+    const signinSilent = vi.fn();
+    const manager = { getUser: vi.fn().mockResolvedValue({ access_token: 'token' }), signinSilent } as never;
+
+    await expect(tryRefreshSession(manager)).resolves.toBeNull();
     expect(signinSilent).not.toHaveBeenCalled();
   });
 });

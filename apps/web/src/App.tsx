@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'oidc-client-ts';
-import { ArrowDownToLine, ArrowLeftRight, Banknote, CircleDollarSign, Cloud, Info, Minus, Plus, Settings, ShoppingBasket, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeftRight, Banknote, CircleDollarSign, Cloud, Info, Minus, Plus, RefreshCw, Settings, ShoppingBasket, Trash2, Undo2, X } from 'lucide-react';
 import { api, ApiError } from './api';
-import { accessTokenFor, callbackOrStoredUser, createUserManager, isAuthenticated, startOidcStateCleanup } from './auth';
+import { accessTokenFor, callbackOrStoredUser, createUserManager, isAuthenticated, startOidcStateCleanup, tryRefreshSession } from './auth';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from './components/ui/card';
 import { Dialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
-import { changeDue, formatMoney, parseCurrencyToCents, totals } from './money';
+import { changeDue, formatMoney, parseCurrencyToCents, todayTakings, totals } from './money';
 import { changeLineQuantity, discardActiveCart, loadState, queueActiveCart, recordDrawerChange, updateState } from './store';
-import type { CartLine, PersistedState, Product, RuntimeConfig } from './types';
+import type { CartLine, PersistedState, Product, ProductColor, RuntimeConfig } from './types';
 
 type View = 'checkout' | 'products' | 'ledger';
 type DialogMode = 'custom' | 'donation' | 'manual-set' | 'manual-subtract' | null;
@@ -45,11 +45,20 @@ export default function App() {
   const [manager, setManager] = useState<ReturnType<typeof createUserManager> | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const sessionWasAuthenticatedRef = useRef(false);
   const authRedirecting = useRef(false);
   const signingOut = useRef(false);
   const authInitialization = useRef<{ runtime: RuntimeConfig; manager: ReturnType<typeof createUserManager>; session: Promise<User | null> } | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const productsRef = useRef<Product[]>([]);
   const [managedProducts, setManagedProducts] = useState<Product[]>([]);
+  const [reorderProductId, setReorderProductId] = useState<number | null>(null);
+  const reorderProductIdRef = useRef<number | null>(null);
+  const reorderOriginalRef = useRef<Product[] | null>(null);
+  const productOrderSavingRef = useRef(false);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const suppressProductClickRef = useRef(false);
   const [view, setView] = useState<View>('checkout');
   const [dialogMode, setDialogMode] = useState<DialogMode>(null);
   const [dialogAmount, setDialogAmount] = useState('');
@@ -110,17 +119,26 @@ export default function App() {
     const onUserLoaded = (loaded: User) => {
       if (!active) return;
       if (!isAuthenticated(loaded)) {
+        if (sessionWasAuthenticatedRef.current) {
+          setStatus('Session expired. Try Refresh session to renew it without losing the current sale.');
+          return;
+        }
         setUser(null);
         setAuthReady(false);
         redirectToIdp();
         return;
       }
       authRedirecting.current = false;
+      sessionWasAuthenticatedRef.current = true;
       setUser(loaded);
       setAuthReady(true);
     };
     const onUserUnloaded = () => {
       if (!active) return;
+      if (sessionWasAuthenticatedRef.current) {
+        setStatus('Session expired. Try Refresh session to renew it without losing the current sale.');
+        return;
+      }
       setUser(null);
       setAuthReady(false);
       redirectToIdp();
@@ -146,7 +164,12 @@ export default function App() {
     if (!manager || !user?.access_token) return;
     let active = true;
     accessTokenFor(manager).then(token => {
-      if (active && token) return api.products(token).then(result => { setProducts(result); setManagedProducts(result); });
+      if (active && token) return api.products(token).then(result => {
+        const ordered = [...result].sort((a, b) => a.position - b.position || a.id - b.id);
+        productsRef.current = ordered;
+        setProducts(ordered);
+        setManagedProducts(ordered);
+      });
     }).catch(error => {
       if (active && online) setStatus(`Catalog could not be loaded: ${message(error)}`);
     });
@@ -179,6 +202,146 @@ export default function App() {
 
   const addLedgerDelta = (current: PersistedState, delta: number, reason: 'sale' | 'donation' | 'reversal', cartUuid: string) =>
     recordDrawerChange(current, delta, reason, identityEmail, cartUuid);
+
+  const addDonation = async (cents: number) => {
+    if (!Number.isSafeInteger(cents) || cents <= 0) return;
+    await commitCartEdit(current => {
+      const cartUuid = current.active_cart.cart_uuid;
+      const line: CartLine = { id: newId(), kind: 'donation', product_id: null, description: 'Spende', unit_amount_cents: cents, quantity: 1, line_total_cents: cents };
+      return { ...addLedgerDelta(current, cents, 'donation', cartUuid), active_cart: { ...current.active_cart, lines: [...current.active_cart.lines, line] } };
+    });
+  };
+
+  const moveProductInOrder = (sourceId: number, targetId: number) => {
+    if (sourceId === targetId) return;
+    const ordered = [...productsRef.current].sort((a, b) => a.position - b.position || a.id - b.id);
+    const from = ordered.findIndex(product => product.id === sourceId);
+    const to = ordered.findIndex(product => product.id === targetId);
+    if (from < 0 || to < 0 || from === to) return;
+    const [moving] = ordered.splice(from, 1);
+    ordered.splice(to, 0, moving);
+    const next = ordered.map((product, position) => ({ ...product, position }));
+    productsRef.current = next;
+    setProducts(next);
+    setManagedProducts(next);
+  };
+
+  const persistProductOrder = async () => {
+    const before = reorderOriginalRef.current;
+    const ordered = [...productsRef.current].sort((a, b) => a.position - b.position || a.id - b.id);
+    reorderProductIdRef.current = null;
+    setReorderProductId(null);
+    holdOriginRef.current = null;
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+    reorderOriginalRef.current = null;
+    if (!before || before.every((product, index) => ordered[index]?.id === product.id)) return;
+    productOrderSavingRef.current = true;
+    try {
+      if (!manager || !online) throw new Error('Reordering requires an online session');
+      const token = await accessTokenFor(manager);
+      if (!token) throw new Error('Session expired. Refresh the session before reordering products.');
+      await api.reorderProducts(token, ordered.map(product => product.id));
+      setStatus('Product order saved');
+    } catch (error) {
+      const original = [...before].sort((a, b) => a.position - b.position || a.id - b.id);
+      productsRef.current = original;
+      setProducts(original);
+      setManagedProducts(original);
+      setStatus(`Product order was not saved: ${message(error)}`);
+    } finally {
+      productOrderSavingRef.current = false;
+    }
+  };
+
+  const cancelProductOrder = () => {
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+    holdOriginRef.current = null;
+    reorderProductIdRef.current = null;
+    setReorderProductId(null);
+    const original = reorderOriginalRef.current;
+    reorderOriginalRef.current = null;
+    if (original) {
+      const ordered = [...original].sort((a, b) => a.position - b.position || a.id - b.id);
+      productsRef.current = ordered;
+      setProducts(ordered);
+      setManagedProducts(ordered);
+    }
+  };
+
+  const startProductHold = (event: React.PointerEvent<HTMLButtonElement>, product: Product) => {
+    if (!manager || !online || productOrderSavingRef.current || event.button !== 0 || reorderProductIdRef.current !== null) return;
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdOriginRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      reorderOriginalRef.current = structuredClone(productsRef.current);
+      reorderProductIdRef.current = product.id;
+      setReorderProductId(product.id);
+      suppressProductClickRef.current = true;
+      setStatus(`Reordering ${product.name}: drag over another product, then release`);
+    }, 7000);
+  };
+
+  const reauthenticate = async () => {
+    if (!manager) return;
+    try {
+      const refreshed = await tryRefreshSession(manager);
+      if (refreshed) {
+        setUser(refreshed);
+        setStatus('Session refreshed silently');
+        return;
+      }
+      if (!window.confirm('Your session could not be refreshed silently. Sign in again? Your current sale will be kept.')) return;
+      authRedirecting.current = true;
+      await manager.signinRedirect();
+    } catch (error) {
+      authRedirecting.current = false;
+      setStatus(`Reauthentication could not be started: ${message(error)}`);
+    }
+  };
+
+  useEffect(() => {
+    const onPointerMove = (event: PointerEvent) => {
+      const origin = holdOriginRef.current;
+      if (origin && origin.pointerId === event.pointerId && holdTimerRef.current !== null) {
+        if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 14) {
+          window.clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+          holdOriginRef.current = null;
+        }
+      }
+      const sourceId = reorderProductIdRef.current;
+      if (sourceId === null) return;
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-product-id]');
+      const targetId = Number(target?.dataset.productId);
+      if (Number.isInteger(targetId) && targetId > 0) moveProductInOrder(sourceId, targetId);
+    };
+    const onPointerUp = () => {
+      if (reorderProductIdRef.current !== null) {
+        void persistProductOrder();
+        window.setTimeout(() => { suppressProductClickRef.current = false; }, 0);
+      }
+      else {
+        if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+        holdOriginRef.current = null;
+      }
+    };
+    const onPointerCancel = () => {
+      if (reorderProductIdRef.current !== null) cancelProductOrder();
+      else onPointerUp();
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    };
+  });
 
   const addProduct = useCallback(async (product: Product) => {
     if (!state) return;
@@ -297,13 +460,25 @@ export default function App() {
     setUploading(true);
     setStatus(`Uploading ${queued.length} queued invoice${queued.length === 1 ? '' : 's'}…`);
     try {
-      const token = await accessTokenFor(manager);
-      if (!token) { setStatus('Cannot upload invoices: sign in again to refresh your session'); return; }
+      let token = await accessTokenFor(manager);
+      if (!token) { setStatus('Cannot upload invoices: use Refresh session to renew your sign-in'); return; }
       let uploaded = 0;
       let blocked = 0;
       for (const pending of queued) {
         try {
-          const result = await api.submitInvoice(token, pending.snapshot);
+          let result: Awaited<ReturnType<typeof api.submitInvoice>>;
+          try {
+            result = await api.submitInvoice(token, pending.snapshot);
+          } catch (error) {
+            if (!(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) throw error;
+            const refreshed = await tryRefreshSession(manager);
+            if (!refreshed) {
+              throw new Error('Silent session refresh failed; the invoice remains queued. Use Refresh session to sign in again.');
+            }
+            token = refreshed.access_token;
+            setUser(refreshed);
+            result = await api.submitInvoice(token, pending.snapshot);
+          }
           current = await updateState(stateNow => ({ ...stateNow, pending: stateNow.pending.filter(item => item.snapshot.cart_uuid !== pending.snapshot.cart_uuid) }));
           setState(current);
           uploaded += 1;
@@ -383,6 +558,11 @@ export default function App() {
         setCashDenominationsOpen(false);
         return;
       }
+      if (event.key === 'Escape' && reorderProductId !== null) {
+        cancelProductOrder();
+        return;
+      }
+      if (reorderProductId !== null) return;
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable) || dialogMode || view !== 'checkout') return;
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z') {
         if (cartUndoStack.length > 0) { event.preventDefault(); void undoLastCartEdit(); }
@@ -399,7 +579,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [products, addProduct, dialogMode, view, cartUndoStack.length, undoLastCartEdit, cashDenominationsOpen]);
+  }, [products, addProduct, dialogMode, view, cartUndoStack.length, undoLastCartEdit, cashDenominationsOpen, reorderProductId]);
 
   if (loadingError && (!state || !runtime || !manager || !authReady)) return <main className="mx-auto max-w-xl p-8"><Card><CardHeader><CardTitle>Sell Guy could not start</CardTitle></CardHeader><CardContent><p role="alert" className="text-destructive">{loadingError}</p><Button className="mt-5" onClick={() => location.assign('/')}>Try again</Button></CardContent></Card></main>;
   if (!state || !runtime || !manager || !authReady || !user) return <main className="grid min-h-screen place-items-center p-5"><div className="text-center"><div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-primary border-r-transparent"/><p className="text-muted-foreground">Starting Sell Guy…</p></div></main>;
@@ -421,6 +601,7 @@ export default function App() {
           <span className="hidden sm:inline">{identityEmail ?? 'Operator'}</span>
           <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${online ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}`}><span className={`h-1.5 w-1.5 rounded-full ${online ? 'bg-emerald-600' : 'bg-amber-600'}`}/>{online ? 'Online' : 'Offline'}</span>
           {pendingCount > 0 && <button type="button" aria-label={uploading ? `Uploading ${pendingCount} pending invoices` : `Retry upload of ${pendingCount} pending invoices`} title={online ? 'Retry queued invoice uploads' : 'Retry invoice uploads (currently offline)'} aria-busy={uploading} disabled={uploading} onClick={() => void tryUpload(state)} className="inline-flex items-center gap-1 rounded-sm text-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait disabled:opacity-70"><Cloud size={15} className={uploading ? 'animate-pulse' : undefined}/> {pendingCount} pending{uploading && <span>· Uploading…</span>}</button>}
+          <Button size="sm" variant="outline" onClick={() => void reauthenticate()} title="Try silent refresh first; ask before full sign-in"><RefreshCw size={14}/> Refresh session</Button>
           <Button size="sm" variant="outline" onClick={() => { signingOut.current = true; void manager.signoutRedirect().catch(error => { signingOut.current = false; setStatus(`Sign-out could not be started: ${String(error)}`); }); }}>Sign out</Button>
         </div>
       </div>

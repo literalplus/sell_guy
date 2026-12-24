@@ -75,3 +75,14 @@ export async function accessTokenFor(manager: UserManager): Promise<string | nul
     return null;
   }
 }
+
+export async function tryRefreshSession(manager: UserManager): Promise<User | null> {
+  try {
+    const current = await manager.getUser();
+    if (!current?.refresh_token) return null;
+    const refreshed = await manager.signinSilent();
+    return isAuthenticated(refreshed) ? refreshed : null;
+  } catch {
+    return null;
+  }
+}
