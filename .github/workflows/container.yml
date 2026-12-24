@@ -22,22 +22,12 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ci-runners
     timeout-minutes: 60
+    container:
+      image: gcr.io/kaniko-project/executor:v1.24.0-debug
+      options: --entrypoint ""
     steps:
       - name: Check out source
         uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Zot
-        uses: docker/login-action@v3
-        with:
-          registry: registry.lit.plus
-          username: ${{ secrets.ZOT_USERNAME }}
-          password: ${{ secrets.ZOT_PASSWORD }}
 
       - name: Generate image tags
         id: meta
@@ -50,14 +40,32 @@ jobs:
             type=ref,event=pr
             type=raw,value=latest,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
-      - name: Build and push multi-platform image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=sell-guy
-          cache-to: type=gha,mode=max,scope=sell-guy
+      - name: Build and push image to Zot
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          ZOT_REGISTRY: registry.lit.plus
+          ZOT_USERNAME: ${{ secrets.ZOT_USERNAME }}
+          ZOT_PASSWORD: ${{ secrets.ZOT_PASSWORD }}
+        run: |
+          set -eu
+          : "${ZOT_USERNAME:?Set the ZOT_USERNAME Actions secret}"
+          : "${ZOT_PASSWORD:?Set the ZOT_PASSWORD Actions secret}"
+
+          auth="$(printf '%s:%s' "$ZOT_USERNAME" "$ZOT_PASSWORD" | base64 | tr -d '\n')"
+          umask 077
+          mkdir -p /kaniko/.docker
+          printf '{"auths":{"%s":{"auth":"%s"}}}\n' \
+            "$ZOT_REGISTRY" "$auth" > /kaniko/.docker/config.json
+
+          set --
+          while IFS= read -r image; do
+            [ -n "$image" ] && set -- "$@" --destination "$image"
+          done <<EOF
+          ${IMAGE_TAGS}
+          EOF
+
+          /kaniko/executor \
+            --context "$GITHUB_WORKSPACE" \
+            --dockerfile "$GITHUB_WORKSPACE/Dockerfile" \
+            --customPlatform linux/arm64 \
+            "$@"

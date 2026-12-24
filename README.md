@@ -103,7 +103,7 @@ the chart values managed by ArgoCD. Database migrations run at application
 startup; SQLx tracks applied migrations and the catalog seed does not overwrite
 operator edits.
 
-The GitHub Actions workflow builds and pushes multi-platform images to Zot for
+The GitHub Actions workflow builds and pushes `linux/arm64` images to Zot for
 pushes to `main` and pull requests from branches in this repository (fork pull
 requests are skipped). Configure the repository Actions secrets
 `ZOT_USERNAME` and `ZOT_PASSWORD` with an account allowed to publish images.
