@@ -23,5 +23,6 @@ export const api = {
   products: (token: string) => request<Product[]>('/products', token),
   createProduct: (token: string, product: ProductInput) => request<Product>('/products', token, { method: 'POST', body: JSON.stringify(product) }),
   updateProduct: (token: string, id: number, product: ProductInput) => request<Product>(`/products/${id}`, token, { method: 'PUT', body: JSON.stringify(product) }),
+  reorderProducts: (token: string, ordered_ids: number[]) => request<void>('/products/order', token, { method: 'PUT', body: JSON.stringify({ ordered_ids }) }),
   submitInvoice: (token: string, snapshot: InvoiceSnapshot) => request<{ invoice_id: string; received_at: string; created: boolean }>('/invoices', token, { method: 'POST', body: JSON.stringify(snapshot) }),
 };

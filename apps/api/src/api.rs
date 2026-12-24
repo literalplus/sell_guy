@@ -13,8 +13,8 @@ use crate::{
     AppState,
     auth::AuthenticatedUser,
     domain::{
-        InvoiceResponse, InvoiceSnapshot, Product, ProductInput, idempotency_payload_matches,
-        validate_product, validate_snapshot,
+        InvoiceResponse, InvoiceSnapshot, Product, ProductInput, ProductOrderInput,
+        idempotency_payload_matches, validate_product, validate_snapshot,
     },
     error::ApiError,
 };
@@ -29,7 +29,7 @@ pub async fn runtime_config(State(state): State<AppState>) -> Json<crate::config
 
 pub async fn list_products(State(state): State<AppState>) -> Result<Json<Vec<Product>>, ApiError> {
     let products = sqlx::query_as::<_, Product>(
-        "SELECT id, name, display_name, price_cents, position, enabled FROM products ORDER BY position, id"
+        "SELECT id, name, display_name, price_cents, position, color, enabled FROM products ORDER BY position, id"
     ).fetch_all(&state.pool).await?;
     Ok(Json(products))
 }
@@ -40,8 +40,8 @@ pub async fn create_product(
 ) -> Result<impl IntoResponse, ApiError> {
     validate_product(&input).map_err(ApiError::BadRequest)?;
     let product = sqlx::query_as::<_, Product>(
-        "INSERT INTO products (name, display_name, price_cents, position, enabled) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, display_name, price_cents, position, enabled"
-    ).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.enabled)
+        "INSERT INTO products (name, display_name, price_cents, position, color, enabled) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, display_name, price_cents, position, color, enabled"
+    ).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.color).bind(input.enabled)
         .fetch_one(&state.pool).await?;
     Ok((StatusCode::CREATED, Json(product)))
 }
@@ -53,10 +53,49 @@ pub async fn update_product(
 ) -> Result<Json<Product>, ApiError> {
     validate_product(&input).map_err(ApiError::BadRequest)?;
     let product = sqlx::query_as::<_, Product>(
-        "UPDATE products SET name = $2, display_name = $3, price_cents = $4, position = $5, enabled = $6 WHERE id = $1 RETURNING id, name, display_name, price_cents, position, enabled"
-    ).bind(id).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.enabled)
+        "UPDATE products SET name = $2, display_name = $3, price_cents = $4, position = $5, color = $6, enabled = $7 WHERE id = $1 RETURNING id, name, display_name, price_cents, position, color, enabled"
+    ).bind(id).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.color).bind(input.enabled)
         .fetch_optional(&state.pool).await?.ok_or(ApiError::NotFound)?;
     Ok(Json(product))
+}
+
+pub async fn reorder_products(
+    State(state): State<AppState>,
+    Json(input): Json<ProductOrderInput>,
+) -> Result<StatusCode, ApiError> {
+    let unique_ids: std::collections::HashSet<_> = input.ordered_ids.iter().copied().collect();
+    if input.ordered_ids.is_empty()
+        || input.ordered_ids.iter().any(|id| *id <= 0)
+        || unique_ids.len() != input.ordered_ids.len()
+    {
+        return Err(ApiError::BadRequest(
+            "product order must contain unique positive IDs".into(),
+        ));
+    }
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM products")
+        .fetch_one(&state.pool)
+        .await?;
+    if count != input.ordered_ids.len() as i64 {
+        return Err(ApiError::BadRequest(
+            "product order must include every configured product exactly once".into(),
+        ));
+    }
+    let mut tx = state.pool.begin().await?;
+    for (position, id) in input.ordered_ids.iter().enumerate() {
+        let result =
+            sqlx::query("UPDATE products SET position = $2, updated_at = now() WHERE id = $1")
+                .bind(id)
+                .bind(position as i32)
+                .execute(&mut *tx)
+                .await?;
+        if result.rows_affected() != 1 {
+            return Err(ApiError::BadRequest(
+                "product order contains an unknown product ID".into(),
+            ));
+        }
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(FromRow)]

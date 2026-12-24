@@ -39,6 +39,7 @@ pub struct Product {
     pub display_name: Option<String>,
     pub price_cents: i64,
     pub position: i32,
+    pub color: String,
     pub enabled: bool,
 }
 
@@ -48,7 +49,13 @@ pub struct ProductInput {
     pub display_name: Option<String>,
     pub price_cents: i64,
     pub position: i32,
+    pub color: String,
     pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ProductOrderInput {
+    pub ordered_ids: Vec<i32>,
 }
 
 #[derive(Serialize)]
@@ -144,12 +151,53 @@ pub fn validate_product(input: &ProductInput) -> Result<(), String> {
     if input.position < 0 {
         return Err("product position cannot be negative".into());
     }
+    if !matches!(
+        input.color.as_str(),
+        "red"
+            | "orange"
+            | "amber"
+            | "yellow"
+            | "lime"
+            | "green"
+            | "emerald"
+            | "teal"
+            | "cyan"
+            | "sky"
+            | "blue"
+            | "indigo"
+            | "violet"
+            | "purple"
+            | "fuchsia"
+            | "pink"
+            | "rose"
+            | "olive"
+    ) {
+        return Err("product color is not a supported Tailwind color".into());
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn product_colors_are_restricted_to_the_supported_palette() {
+        let product = ProductInput {
+            name: "Tea".into(),
+            display_name: None,
+            price_cents: 100,
+            position: 0,
+            color: "olive".into(),
+            enabled: true,
+        };
+        assert!(validate_product(&product).is_ok());
+        let invalid = ProductInput {
+            color: "gray".into(),
+            ..product
+        };
+        assert!(validate_product(&invalid).is_err());
+    }
 
     fn snapshot(lines: Vec<InvoiceLine>, chargeable: i64, donations: i64) -> InvoiceSnapshot {
         InvoiceSnapshot {

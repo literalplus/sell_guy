@@ -53,6 +53,8 @@ body { margin: 0; background: hsl(var(--background)); color: hsl(var(--foregroun
   .keyboard-shortcut { display: none; }
 }
 
+.product-tile { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+
 .cash-coin {
   display: grid;
   width: 3.25rem;

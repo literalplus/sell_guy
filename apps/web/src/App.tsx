@@ -33,6 +33,12 @@ const euroBanknotes = [
   { label: '€100', cents: 10000, ariaLabel: '100 euro banknote', style: 'hundred' },
   { label: '€200', cents: 20000, ariaLabel: '200 euro banknote', style: 'two-hundred' },
 ];
+const productColors: ProductColor[] = [
+  'red', 'orange', 'amber', 'yellow', 'lime', 'green', 'emerald',
+  'teal', 'cyan', 'sky', 'blue', 'indigo', 'violet', 'purple',
+  'fuchsia', 'pink', 'rose', 'olive',
+];
+const initialProductForm = { name: '', display_name: '', price: '', position: '14', color: 'olive' as ProductColor, enabled: true };
 
 function newId() { return crypto.randomUUID(); }
 function sameCart(left: PersistedState['active_cart'], right: PersistedState['active_cart']) {
@@ -530,19 +536,20 @@ export default function App() {
     if (!productForm.name.trim() || cents === null || !Number.isInteger(position) || position < 0) {
       setProductError('Enter a name, positive EUR price, and non-negative whole-number order.'); return;
     }
-    const input = { name: productForm.name.trim(), display_name: productForm.display_name.trim() || null, price_cents: cents, position, enabled: productForm.enabled };
+    const input = { name: productForm.name.trim(), display_name: productForm.display_name.trim() || null, price_cents: cents, position, color: productForm.color, enabled: productForm.enabled };
     try {
       const token = await accessTokenFor(manager);
-      if (!token) { setProductError('Your session expired. Sign in again to edit products.'); return; }
+      if (!token) { setProductError('Your session expired. Use Refresh session to renew it or sign in again to edit products.'); return; }
       const product = productDraft ? await api.updateProduct(token, productDraft.id, input) : await api.createProduct(token, input);
-      setManagedProducts(old => [...old.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id));
-      setProductDraft(null); setProductForm({ name: '', display_name: '', price: '', position: String(managedProducts.length + 1), enabled: true }); setProductError(''); setStatus('Product saved');
+      const next = [...managedProducts.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id);
+      setManagedProducts(next);
+      setProductDraft(null); setProductForm({ ...initialProductForm, position: String(managedProducts.length + 1) }); setProductError(''); setStatus('Product saved');
     } catch (error) { setProductError(message(error)); }
   };
 
   const editProduct = (product: Product) => {
     setProductDraft(product);
-    setProductForm({ name: product.name, display_name: product.display_name ?? '', price: (product.price_cents / 100).toFixed(2), position: String(product.position), enabled: product.enabled });
+    setProductForm({ name: product.name, display_name: product.display_name ?? '', price: (product.price_cents / 100).toFixed(2), position: String(product.position), color: product.color ?? 'olive', enabled: product.enabled });
     setProductError('');
   };
 
@@ -612,9 +619,13 @@ export default function App() {
         <section className="space-y-4">
           {products.filter(product => product.enabled).length === 0 && <Card><CardContent className="p-6 text-sm text-muted-foreground">No products are configured yet. Add them in Products.</CardContent></Card>}
           <div className="relative">
+            <p className="mb-2 text-xs text-muted-foreground">{reorderProductId !== null ? 'Drag over another product to reorder; release to save.' : 'When online, hold a product for 7 seconds to reorder.'}</p>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3">
-              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} onClick={() => void addProduct(product)} className="group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border bg-card p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md active:translate-y-0 active:scale-[0.98] active:border-primary/60 active:bg-primary/5 active:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4">
-                <span className="font-semibold leading-snug">{product.display_name ?? product.name}</span><span className="mt-3 flex items-center justify-between"><span className="text-lg font-bold text-primary">{formatMoney(product.price_cents)}</span><kbd className="keyboard-shortcut rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{['Q','W','E','A','S','D','Y','X','C','R','F','V'][index] ?? ''}</kbd></span>
+              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} onPointerDown={event => startProductHold(event, product)} onContextMenu={event => event.preventDefault()} onClick={() => {
+                if (suppressProductClickRef.current) { suppressProductClickRef.current = false; return; }
+                void addProduct(product);
+              }} style={{ backgroundColor: `var(--color-${product.color ?? 'olive'}-300)` }} className={`product-tile group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border p-3 text-left text-slate-950 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4 ${reorderProductId === product.id ? 'ring-4 ring-primary' : ''} ${reorderProductId !== null ? 'cursor-grab' : ''}`}>
+                <span className="font-semibold leading-snug">{product.display_name ?? product.name}</span><span className="mt-3 flex items-center justify-between"><span className="text-lg font-bold">{formatMoney(product.price_cents)}</span><kbd className="keyboard-shortcut rounded bg-white/60 px-1.5 py-0.5 text-xs text-slate-700">{['Q','W','E','A','S','D','Y','X','C','R','F','V'][index] ?? ''}</kbd></span>
               </button>)}
               <button onClick={() => openAmountDialog('custom')} className="group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border bg-muted/70 p-3 text-left text-muted-foreground shadow-sm transition hover:-translate-y-0.5 hover:border-muted-foreground/30 hover:bg-muted hover:shadow-md active:translate-y-0 active:scale-[0.98] active:border-muted-foreground/50 active:bg-muted active:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4">
                 <span className="font-semibold leading-snug">Sonstiger Artikel</span><span className="flex items-center gap-2 text-sm font-medium"><Plus size={19}/>Betrag eingeben</span>
@@ -672,8 +683,9 @@ export default function App() {
           <label className="space-y-1 text-sm">Display label (optional)<Input value={productForm.display_name} onChange={event => setProductForm({ ...productForm, display_name: event.target.value })}/></label>
           <label className="space-y-1 text-sm">Price (EUR)<Input inputMode="decimal" required placeholder="4,00" value={productForm.price} onChange={event => setProductForm({ ...productForm, price: event.target.value })}/></label>
           <label className="space-y-1 text-sm">Order<Input type="number" min="0" step="1" value={productForm.position} onChange={event => setProductForm({ ...productForm, position: event.target.value })}/></label>
+          <label className="space-y-1 text-sm">Tile color (300)<select value={productForm.color} onChange={event => setProductForm({ ...productForm, color: event.target.value as ProductColor })} className="h-10 w-full rounded-md border bg-background px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{productColors.map(color => <option key={color} value={color}>{color}</option>)}</select><span aria-hidden="true" className="mt-1 block h-6 rounded border" style={{ backgroundColor: `var(--color-${productForm.color}-300)` }}/></label>
           <label className="flex items-center gap-2 pt-6 text-sm"><input type="checkbox" checked={productForm.enabled} onChange={event => setProductForm({ ...productForm, enabled: event.target.checked })}/> Active</label>
-          <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-5"><Button type="submit" disabled={!user || !online}>{productDraft ? 'Save changes' : 'Create product'}</Button>{productDraft && <Button type="button" variant="outline" onClick={() => { setProductDraft(null); setProductForm({ name: '', display_name: '', price: '', position: String(managedProducts.length + 1), enabled: true }); }}>Cancel</Button>}</div>
+          <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-5"><Button type="submit" disabled={!user || !online}>{productDraft ? 'Save changes' : 'Create product'}</Button>{productDraft && <Button type="button" variant="outline" onClick={() => { setProductDraft(null); setProductForm({ ...initialProductForm, position: String(managedProducts.length + 1) }); }}>Cancel</Button>}</div>
           {productError && <p role="alert" className="text-sm text-destructive sm:col-span-2 lg:col-span-5">{productError}</p>}
         </form></CardContent></Card>
         <Card><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b bg-muted/50"><tr><th className="p-4">Product</th><th className="p-4">Price</th><th className="p-4">Order</th><th className="p-4">Status</th><th className="p-4"/></tr></thead><tbody>{managedProducts.map(product => <tr key={product.id} className="border-b last:border-0"><td className="p-4 font-medium">{product.name}{product.display_name && <span className="block text-xs text-muted-foreground">{product.display_name}</span>}</td><td className="p-4 tabular-nums">{formatMoney(product.price_cents)}</td><td className="p-4">{product.position}</td><td className="p-4"><span className={product.enabled ? 'text-emerald-700' : 'text-muted-foreground'}>{product.enabled ? 'Active' : 'Inactive'}</span></td><td className="p-4 text-right"><Button size="sm" variant="outline" onClick={() => editProduct(product)}>Edit</Button></td></tr>)}</tbody></table></div></Card>

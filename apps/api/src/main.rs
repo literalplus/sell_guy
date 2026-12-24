@@ -109,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
             "/products",
             get(api::list_products).post(api::create_product),
         )
+        .route("/products/order", put(api::reorder_products))
         .route("/products/{id}", put(api::update_product))
         .route("/invoices", post(api::submit_invoice))
         .route_layer(axum::middleware::from_fn_with_state(

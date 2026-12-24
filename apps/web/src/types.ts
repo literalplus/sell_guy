@@ -57,14 +57,21 @@ export interface Product {
   display_name: string | null;
   price_cents: number;
   position: number;
+  color: ProductColor;
   enabled: boolean;
 }
+
+export type ProductColor =
+  | 'red' | 'orange' | 'amber' | 'yellow' | 'lime' | 'green' | 'emerald'
+  | 'teal' | 'cyan' | 'sky' | 'blue' | 'indigo' | 'violet' | 'purple'
+  | 'fuchsia' | 'pink' | 'rose' | 'olive';
 
 export interface ProductInput {
   name: string;
   display_name: string | null;
   price_cents: number;
   position: number;
+  color: ProductColor;
   enabled: boolean;
 }
 
