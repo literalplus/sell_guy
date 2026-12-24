@@ -65,4 +65,6 @@ jobs:
             --context "git://github.com/${GITHUB_REPOSITORY}.git#${GITHUB_REF}#${GITHUB_SHA}" \
             --dockerfile Dockerfile \
             --customPlatform linux/arm64 \
+            --cache=true \
+            --cache-repo "$ZOT_REGISTRY/sell-guy-cache" \
             "$@"

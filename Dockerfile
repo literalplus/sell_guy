@@ -8,14 +8,23 @@ COPY apps/web ./apps/web
 RUN pnpm install --frozen-lockfile
 RUN pnpm exec nx build web
 
-FROM docker.io/library/rust:alpine AS backend-build
-WORKDIR /workspace
+FROM docker.io/lukemathwalker/cargo-chef:latest-rust-alpine AS chef
+WORKDIR /workspace/apps/api
 RUN apk add --no-cache build-base perl musl-dev
-COPY apps/api/Cargo.toml ./apps/api/Cargo.toml
-COPY apps/api/Cargo.lock ./apps/api/Cargo.lock
-COPY apps/api/src ./apps/api/src
-COPY apps/api/migrations ./apps/api/migrations
-RUN cargo build --release --locked --manifest-path apps/api/Cargo.toml
+
+FROM chef AS planner
+COPY apps/api/Cargo.toml apps/api/Cargo.lock ./
+COPY apps/api/src ./src
+COPY apps/api/migrations ./migrations
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS backend-build
+COPY --from=planner /workspace/apps/api/recipe.json recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json
+COPY apps/api/Cargo.toml apps/api/Cargo.lock ./
+COPY apps/api/src ./src
+COPY apps/api/migrations ./migrations
+RUN cargo build --release --locked
 
 FROM docker.io/library/alpine:3.25 AS runtime
 RUN apk add --no-cache ca-certificates libgcc && addgroup -S app && adduser -S -G app app

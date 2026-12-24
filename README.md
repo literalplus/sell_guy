@@ -110,8 +110,9 @@ ref, so it does not need a checkout action in the runner container. Configure
 the repository Actions secrets
 `ZOT_USERNAME` and `ZOT_PASSWORD` with an account allowed to publish images.
 Main builds publish `latest`, `main`, and a commit-SHA tag; pull requests
-publish `pr-<number>` and a commit-SHA tag. For manual multi-architecture
-publishing, use `./push.sh`.
+publish `pr-<number>` and a commit-SHA tag. Kaniko stores its layer cache,
+including the Rust dependency layer, in `registry.lit.plus/sell-guy-cache`.
+For manual multi-architecture publishing, use `./push.sh`.
 
 See [docs/configuration.md](docs/configuration.md) for runtime configuration,
 migration, and deployment details. See [CAVEATS.md](CAVEATS.md) for current
