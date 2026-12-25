@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'oidc-client-ts';
-import { ArrowDownToLine, ArrowLeftRight, Banknote, CircleDollarSign, Cloud, Info, Minus, Plus, RefreshCw, Settings, ShoppingBasket, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeftRight, Banknote, CircleDollarSign, Cloud, Info, Minus, Plus, RefreshCw, Settings, ShoppingBasket, Undo2, X } from 'lucide-react';
 import { api, ApiError } from './api';
 import { accessTokenFor, callbackOrStoredUser, createUserManager, isAuthenticated, startOidcStateCleanup, tryRefreshSession } from './auth';
 import { Button } from './components/ui/button';
@@ -620,30 +620,25 @@ export default function App() {
   }, [state, commitCartEdit, identityEmail]);
 
   const changeQuantity = useCallback(async (line: CartLine, amount: number) => {
-    if (!state || line.kind === 'donation') return;
+    if (!state || (line.kind === 'donation' && amount >= 0)) return;
     try {
       await commitCartEdit(current => {
         const actual = current.active_cart.lines.find(item => item.id === line.id);
         if (!actual) return current;
+        if (actual.kind === 'donation') {
+          const lines = current.active_cart.lines.filter(item => item.id !== line.id);
+          return { ...addLedgerDelta(current, -actual.line_total_cents, 'reversal', current.active_cart.cart_uuid), active_cart: { ...current.active_cart, lines } };
+        }
         const nextQuantity = actual.quantity + amount;
-        if (nextQuantity < 1) return current;
+        if (nextQuantity <= 0) {
+          const lines = current.active_cart.lines.filter(item => item.id !== line.id);
+          return { ...addLedgerDelta(current, -actual.line_total_cents, 'reversal', current.active_cart.cart_uuid), active_cart: { ...current.active_cart, lines } };
+        }
         const delta = actual.unit_amount_cents * amount;
         const lines = current.active_cart.lines.map(item => item.id === line.id ? changeLineQuantity(item, nextQuantity) : item);
         return { ...addLedgerDelta(current, delta, delta > 0 ? 'sale' : 'reversal', current.active_cart.cart_uuid), active_cart: { ...current.active_cart, lines } };
       });
     } catch (error) { setStatus(`Quantity change was not saved: ${message(error)}`); }
-  }, [state, commitCartEdit, identityEmail]);
-
-  const removeLine = useCallback(async (line: CartLine) => {
-    if (!state) return;
-    try {
-      await commitCartEdit(current => {
-        const actual = current.active_cart.lines.find(item => item.id === line.id);
-        if (!actual) return current;
-        const lines = current.active_cart.lines.filter(item => item.id !== line.id);
-        return { ...addLedgerDelta(current, -actual.line_total_cents, 'reversal', current.active_cart.cart_uuid), active_cart: { ...current.active_cart, lines } };
-      });
-    } catch (error) { setStatus(`Line removal was not saved: ${message(error)}`); }
   }, [state, commitCartEdit, identityEmail]);
 
   const undoLastCartEdit = async () => {
@@ -996,9 +991,8 @@ export default function App() {
                 {state.active_cart.lines.length === 0 ? <div className="grid min-h-24 place-items-center p-4 text-center text-sm text-muted-foreground">Select a product or add a custom item to start.</div> : <ul className="divide-y">
                   {state.active_cart.lines.map(line => <li key={line.id} className="flex items-center gap-2 px-3 py-3 sm:gap-3 sm:px-4">
                     <div className="min-w-0 flex-1"><p className="truncate font-medium">{line.description}{line.kind === 'donation' && <span className="ml-2 rounded bg-violet-100 px-1.5 py-0.5 text-xs text-violet-800">donation</span>}</p><p className="mt-1 text-sm text-muted-foreground">{formatMoney(line.unit_amount_cents)} each</p></div>
-                    {line.kind !== 'donation' && <div className="flex items-center gap-1"><Button aria-label={`Decrease ${line.description}`} size="icon" variant="ghost" className="h-11 w-11 touch-manipulation" onClick={() => void changeQuantity(line, -1)}><Minus size={17}/></Button><span className="w-7 text-center text-sm tabular-nums">{line.quantity}</span><Button aria-label={`Increase ${line.description}`} size="icon" variant="ghost" className="h-11 w-11 touch-manipulation" onClick={() => void changeQuantity(line, 1)}><Plus size={17}/></Button></div>}
+                    {line.kind === 'donation' ? <Button aria-label={`Remove ${line.description}`} size="icon" variant="ghost" className="h-11 w-11 touch-manipulation text-muted-foreground hover:text-destructive" onClick={() => void changeQuantity(line, -1)}><Minus size={17}/></Button> : <div className="flex items-center gap-1"><Button aria-label={`Decrease ${line.description}`} size="icon" variant="ghost" className="h-11 w-11 touch-manipulation" onClick={() => void changeQuantity(line, -1)}><Minus size={17}/></Button><span className="w-7 text-center text-sm tabular-nums">{line.quantity}</span><Button aria-label={`Increase ${line.description}`} size="icon" variant="ghost" className="h-11 w-11 touch-manipulation" onClick={() => void changeQuantity(line, 1)}><Plus size={17}/></Button></div>}
                     <span className="w-20 text-right font-semibold tabular-nums">{formatMoney(line.line_total_cents)}</span>
-                    <Button aria-label={`Remove ${line.description}`} size="icon" variant="ghost" className="h-11 w-11 touch-manipulation text-muted-foreground hover:text-destructive" onClick={() => void removeLine(line)}><Trash2 size={18}/></Button>
                   </li>)}
                 </ul>}
               </div>
