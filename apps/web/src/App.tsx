@@ -66,10 +66,12 @@ export default function App() {
   const catalogMutationInProgressRef = useRef(false);
   const [savingProduct, setSavingProduct] = useState(false);
   const [reorderProductId, setReorderProductId] = useState<number | null>(null);
+  const [holdProgress, setHoldProgress] = useState(0);
   const reorderProductIdRef = useRef<number | null>(null);
   const reorderOriginalRef = useRef<Product[] | null>(null);
   const productOrderSavingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
+  const holdProgressTimerRef = useRef<number | null>(null);
   const holdOriginRef = useRef<{ x: number; y: number; pointerId: number; kind: 'touch' | 'pointer'; productId: number } | null>(null);
   const suppressProductClickRef = useRef(false);
   const reorderMovedRef = useRef(false);
@@ -118,9 +120,20 @@ export default function App() {
     flushDeferredCatalogRefresh();
   };
 
+  const clearHoldProgress = () => {
+    if (holdProgressTimerRef.current !== null) window.clearInterval(holdProgressTimerRef.current);
+    holdProgressTimerRef.current = null;
+    setHoldProgress(0);
+  };
+
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => () => {
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    if (holdProgressTimerRef.current !== null) window.clearInterval(holdProgressTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -359,6 +372,7 @@ export default function App() {
   const cancelProductOrder = () => {
     if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
     holdTimerRef.current = null;
+    clearHoldProgress();
     holdOriginRef.current = null;
     reorderProductIdRef.current = null;
     setReorderProductId(null);
@@ -380,8 +394,16 @@ export default function App() {
     }
     if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
     holdOriginRef.current = { x, y, pointerId, kind, productId: product.id };
+    if (kind === 'touch') {
+      const startedAt = Date.now();
+      setHoldProgress(0);
+      holdProgressTimerRef.current = window.setInterval(() => {
+        setHoldProgress(Math.min(100, ((Date.now() - startedAt) / 7000) * 100));
+      }, 50);
+    }
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
+      clearHoldProgress();
       catalogGenerationRef.current += 1;
       reorderOriginalRef.current = structuredClone(productsRef.current);
       reorderProductIdRef.current = product.id;
@@ -451,6 +473,16 @@ export default function App() {
     });
   };
 
+  const refreshProducts = () => {
+    setProductError('');
+    if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
+      catalogRefreshPendingRef.current = true;
+      setStatus('Product refresh queued until catalog changes finish');
+      return;
+    }
+    setCatalogRefreshSequence(sequence => sequence + 1);
+  };
+
   useEffect(() => {
     const onPointerMove = (event: PointerEvent) => {
       const origin = holdOriginRef.current;
@@ -460,6 +492,7 @@ export default function App() {
           window.clearTimeout(holdTimerRef.current);
           holdTimerRef.current = null;
           holdOriginRef.current = null;
+          clearHoldProgress();
         }
       }
       const sourceId = reorderProductIdRef.current;
@@ -499,6 +532,7 @@ export default function App() {
           if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
           holdTimerRef.current = null;
           holdOriginRef.current = null;
+          clearHoldProgress();
         }
         return;
       }
@@ -520,6 +554,7 @@ export default function App() {
           if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
           holdTimerRef.current = null;
           holdOriginRef.current = null;
+          clearHoldProgress();
         }
         return;
       }
@@ -536,6 +571,7 @@ export default function App() {
       holdOriginRef.current = null;
       if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
+      clearHoldProgress();
       const sourceId = reorderProductIdRef.current;
       if (sourceId === null) return;
       if (event.cancelable) event.preventDefault();
@@ -552,6 +588,7 @@ export default function App() {
       holdOriginRef.current = null;
       if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
+      clearHoldProgress();
       if (reorderProductIdRef.current !== null) setStatus('Reorder active: touch and drag the product again, or tap its destination.');
     };
     window.addEventListener('pointermove', onPointerMove);
@@ -881,9 +918,41 @@ export default function App() {
         <section className="space-y-4">
           {products.filter(product => product.enabled).length === 0 && <Card><CardContent className="p-6 text-sm text-muted-foreground">No products are configured yet. Add them in Products.</CardContent></Card>}
           <div className="relative">
-            <div className="mb-2 flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{reorderProductId !== null ? 'Drag over another product or tap its destination; release to save.' : 'When online, hold a product for 7 seconds to reorder.'}</p>{reorderProductId !== null && <Button size="sm" variant="outline" onClick={cancelProductOrder}>Cancel reorder</Button>}</div>
+            <div className="mb-2 flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{reorderProductId !== null ? 'Drag over another product or tap its destination; release to save.' : 'Drag products on desktop; on mobile, hold a product for 7 seconds to reorder.'}</p>{reorderProductId !== null && <Button size="sm" variant="outline" onClick={cancelProductOrder}>Cancel reorder</Button>}</div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3">
-              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} onPointerDown={event => { if (event.pointerType !== 'touch' && event.button === 0) { if (reorderProductIdRef.current === null) suppressProductClickRef.current = false; startProductHold(product, event.clientX, event.clientY, event.pointerId, 'pointer'); } }} onContextMenu={event => event.preventDefault()} onClick={event => {
+              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} draggable={typeof window.matchMedia !== 'function' || window.matchMedia('(hover: hover) and (pointer: fine)').matches} onPointerDown={event => {
+                if (event.pointerType !== 'touch' && event.button === 0) {
+                  if (reorderProductIdRef.current === null) suppressProductClickRef.current = false;
+                  startProductHold(product, event.clientX, event.clientY, event.pointerId, 'pointer');
+                }
+              }} onDragStart={event => {
+                if (!manager || !online || productOrderSavingRef.current || catalogMutationInProgressRef.current || reorderProductIdRef.current !== null) {
+                  event.preventDefault();
+                  return;
+                }
+                if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+                holdTimerRef.current = null;
+                holdOriginRef.current = null;
+                clearHoldProgress();
+                reorderOriginalRef.current = structuredClone(productsRef.current);
+                reorderProductIdRef.current = product.id;
+                reorderMovedRef.current = false;
+                setReorderProductId(product.id);
+                suppressProductClickRef.current = true;
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', String(product.id));
+              }} onDragOver={event => {
+                const sourceId = reorderProductIdRef.current;
+                if (sourceId === null || sourceId === product.id) return;
+                event.preventDefault();
+                moveProductInOrder(sourceId, product.id);
+              }} onDrop={event => {
+                event.preventDefault();
+                if (reorderProductIdRef.current !== null) void persistProductOrder();
+              }} onDragEnd={() => {
+                if (reorderProductIdRef.current !== null) void persistProductOrder();
+                window.setTimeout(() => { suppressProductClickRef.current = false; }, 0);
+              }} onContextMenu={event => event.preventDefault()} onClick={event => {
                 if (suppressProductClickRef.current && event.detail !== 0) { suppressProductClickRef.current = false; return; }
                 if (reorderProductIdRef.current !== null) {
                   if (product.id !== reorderProductIdRef.current) {
@@ -893,8 +962,9 @@ export default function App() {
                   return;
                 }
                 void addProduct(product);
-              }} style={{ backgroundColor: `var(--color-${product.color ?? 'olive'}-300)` }} className={`product-tile group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border p-3 text-left text-slate-950 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4 ${reorderProductId === product.id ? 'ring-4 ring-primary' : ''} ${reorderProductId !== null ? 'product-tile-reordering cursor-grab' : ''}`}>
-                <span className="font-semibold leading-snug">{product.display_name ?? product.name}</span><span className="mt-3 flex items-center justify-between"><span className="text-lg font-bold">{formatMoney(product.price_cents)}</span><kbd className="keyboard-shortcut rounded bg-white/60 px-1.5 py-0.5 text-xs text-slate-700">{['Q','W','E','A','S','D','Y','X','C','R','F','V'][index] ?? ''}</kbd></span>
+              }} style={{ backgroundColor: `var(--color-${product.color ?? 'olive'}-300)` }} className={`product-tile group relative flex min-h-28 touch-manipulation flex-col justify-between overflow-hidden rounded-xl border p-3 text-left text-slate-950 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4 ${reorderProductId === product.id ? 'ring-4 ring-primary' : ''} ${reorderProductId !== null ? 'product-tile-reordering cursor-grab' : ''}`}>
+                {holdOriginRef.current?.productId === product.id && holdProgress > 0 && <span className="product-hold-progress" style={{ width: `${holdProgress}%` }} role="progressbar" aria-label={`Hold to reorder ${product.name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(holdProgress)}/>}
+                <span className="relative z-[1] font-semibold leading-snug">{product.display_name ?? product.name}</span><span className="relative z-[1] mt-3 flex items-center justify-between"><span className="text-lg font-bold">{formatMoney(product.price_cents)}</span><kbd className="keyboard-shortcut rounded bg-white/60 px-1.5 py-0.5 text-xs text-slate-700">{['Q','W','E','A','S','D','Y','X','C','R','F','V'][index] ?? ''}</kbd></span>
               </button>)}
               <button onClick={() => openAmountDialog('custom')} className="group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border bg-muted/70 p-3 text-left text-muted-foreground shadow-sm transition hover:-translate-y-0.5 hover:border-muted-foreground/30 hover:bg-muted hover:shadow-md active:translate-y-0 active:scale-[0.98] active:border-muted-foreground/50 active:bg-muted active:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4">
                 <span className="font-semibold leading-snug">Sonstiger Artikel</span><span className="flex items-center gap-2 text-sm font-medium"><Plus size={19}/>Betrag eingeben</span>
@@ -958,7 +1028,7 @@ export default function App() {
       </div>}
 
       {view === 'products' && <section className="mx-auto max-w-5xl space-y-5">
-        <div><p className="text-sm font-medium text-primary">CONFIGURATION</p><h1 className="mt-1 text-2xl font-bold">Products</h1><p className="mt-1 text-muted-foreground">New products appear in checkout immediately. Reload checkout to pick up other catalog edits.</p></div>
+        <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-sm font-medium text-primary">CONFIGURATION</p><h1 className="mt-1 text-2xl font-bold">Products</h1><p className="mt-1 text-muted-foreground">New products appear in checkout immediately. Reload checkout to pick up other catalog edits.</p></div><Button type="button" variant="outline" disabled={!user || !online} onClick={refreshProducts}><RefreshCw size={16}/>Refresh products</Button></div>
         <Card><CardHeader><CardTitle>{productDraft ? `Edit ${productDraft.name}` : 'Add product'}</CardTitle></CardHeader><CardContent><form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" onSubmit={saveProduct}>
           <label className="space-y-1 text-sm">Name<Input required value={productForm.name} onChange={event => setProductForm({ ...productForm, name: event.target.value })}/></label>
           <label className="space-y-1 text-sm">Display label (optional)<Input value={productForm.display_name} onChange={event => setProductForm({ ...productForm, display_name: event.target.value })}/></label>

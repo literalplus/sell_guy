@@ -134,6 +134,56 @@ it('records at most one donation when Passt scho is double-clicked', async () =>
   expect((await loadState()).cash_balance_cents).toBe(1000);
 });
 
+it('reorders products with desktop drag and drop', async () => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValue([drink, tea]);
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  const dataTransfer = { effectAllowed: '', setData: vi.fn() };
+
+  fireEvent.dragStart(source, { dataTransfer });
+  fireEvent.dragOver(destination, { dataTransfer });
+  fireEvent.drop(destination, { dataTransfer });
+
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1], [
+    { id: 1, position: 0 }, { id: 2, position: 1 },
+  ]));
+  expect(dataTransfer.setData).toHaveBeenCalledWith('text/plain', '1');
+});
+
+it('shows mobile hold progress while waiting to reorder', async () => {
+  render(<App />);
+  const product = await screen.findByRole('button', { name: /Drink/ });
+  const touch = { identifier: 5, clientX: 10, clientY: 10, target: product };
+  vi.useFakeTimers();
+
+  fireEvent.touchStart(product, { touches: [touch], changedTouches: [touch] });
+  act(() => vi.advanceTimersByTime(3500));
+  const progress = screen.getByRole('progressbar', { name: 'Hold to reorder Drink' });
+  expect(Number(progress.getAttribute('aria-valuenow'))).toBeGreaterThanOrEqual(45);
+  expect(Number(progress.getAttribute('aria-valuenow'))).toBeLessThanOrEqual(55);
+  expect(parseFloat((progress as HTMLElement).style.width)).toBeGreaterThanOrEqual(45);
+  expect(parseFloat((progress as HTMLElement).style.width)).toBeLessThanOrEqual(55);
+
+  act(() => vi.advanceTimersByTime(3500));
+  expect(product.classList.contains('product-tile-reordering')).toBe(true);
+  vi.useRealTimers();
+});
+
+it('refreshes products from the catalog on demand', async () => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValue([drink]);
+  render(<App />);
+  await screen.findByRole('button', { name: /Drink/ });
+  fireEvent.click(screen.getByRole('button', { name: /Products/ }));
+  await waitFor(() => expect(mocks.api.products).toHaveBeenCalledTimes(2));
+  mocks.api.products.mockResolvedValue([drink, tea]);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh products' }));
+  expect(await screen.findByText('Tea')).toBeTruthy();
+});
+
 it('keeps reorder mode available if a touch gesture is cancelled by the browser', async () => {
   const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
   mocks.api.products.mockResolvedValue([drink, tea]);

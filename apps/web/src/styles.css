@@ -57,6 +57,14 @@ body { margin: 0; background: hsl(var(--background)); color: hsl(var(--foregroun
 
 .product-tile { user-select: none; -webkit-touch-callout: none; }
 .product-tile-reordering { touch-action: none; }
+.product-hold-progress {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 0;
+  background: rgba(255, 255, 255, 0.48);
+  pointer-events: none;
+  transition: width 50ms linear;
+}
 
 .cash-coin {
   display: grid;
