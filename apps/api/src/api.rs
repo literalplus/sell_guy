@@ -14,7 +14,8 @@ use crate::{
     auth::AuthenticatedUser,
     domain::{
         InvoiceResponse, InvoiceSnapshot, Product, ProductInput, ProductOrderInput,
-        idempotency_payload_matches, validate_product, validate_snapshot,
+        ProductPosition, idempotency_payload_matches, validate_product, validate_product_order,
+        validate_snapshot,
     },
     error::ApiError,
 };
@@ -63,24 +64,15 @@ pub async fn reorder_products(
     State(state): State<AppState>,
     Json(input): Json<ProductOrderInput>,
 ) -> Result<StatusCode, ApiError> {
-    let unique_ids: std::collections::HashSet<_> = input.ordered_ids.iter().copied().collect();
-    if input.ordered_ids.is_empty()
-        || input.ordered_ids.iter().any(|id| *id <= 0)
-        || unique_ids.len() != input.ordered_ids.len()
-    {
-        return Err(ApiError::BadRequest(
-            "product order must contain unique positive IDs".into(),
-        ));
-    }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM products")
-        .fetch_one(&state.pool)
-        .await?;
-    if count != input.ordered_ids.len() as i64 {
-        return Err(ApiError::BadRequest(
-            "product order must include every configured product exactly once".into(),
-        ));
-    }
     let mut tx = state.pool.begin().await?;
+    // Prevent catalog inserts and edits between the comparison and the updates.
+    sqlx::query("LOCK TABLE products IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let current = sqlx::query_as::<_, ProductPosition>("SELECT id, position FROM products")
+        .fetch_all(&mut *tx)
+        .await?;
+    validate_product_order(&input, &current)?;
     for (position, id) in input.ordered_ids.iter().enumerate() {
         let result =
             sqlx::query("UPDATE products SET position = $2, updated_at = now() WHERE id = $1")

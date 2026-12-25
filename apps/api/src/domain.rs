@@ -56,6 +56,53 @@ pub struct ProductInput {
 #[derive(Deserialize)]
 pub struct ProductOrderInput {
     pub ordered_ids: Vec<i32>,
+    pub expected_positions: Vec<ProductPosition>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, sqlx::FromRow)]
+pub struct ProductPosition {
+    pub id: i32,
+    pub position: i32,
+}
+
+pub fn validate_product_order(
+    input: &ProductOrderInput,
+    current: &[ProductPosition],
+) -> Result<(), crate::error::ApiError> {
+    use std::collections::{HashMap, HashSet};
+
+    let ordered: HashSet<_> = input.ordered_ids.iter().copied().collect();
+    let expected: HashMap<_, _> = input
+        .expected_positions
+        .iter()
+        .map(|item| (item.id, item.position))
+        .collect();
+    if input.ordered_ids.is_empty()
+        || input.ordered_ids.iter().any(|id| *id <= 0)
+        || ordered.len() != input.ordered_ids.len()
+        || expected.len() != input.expected_positions.len()
+        || input
+            .expected_positions
+            .iter()
+            .any(|item| item.id <= 0 || item.position < 0)
+        || expected.keys().any(|id| !ordered.contains(id))
+        || expected.len() != ordered.len()
+    {
+        return Err(crate::error::ApiError::BadRequest(
+            "product order must contain matching, unique positive IDs and non-negative positions"
+                .into(),
+        ));
+    }
+    if current.len() != expected.len()
+        || current
+            .iter()
+            .any(|item| expected.get(&item.id) != Some(&item.position))
+    {
+        return Err(crate::error::ApiError::Conflict(
+            "product order changed elsewhere; reload the catalog and try again".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -197,6 +244,39 @@ mod tests {
             ..product
         };
         assert!(validate_product(&invalid).is_err());
+    }
+
+    #[test]
+    fn product_order_rejects_stale_or_invalid_positions() {
+        let current = vec![
+            ProductPosition { id: 1, position: 0 },
+            ProductPosition { id: 2, position: 2 },
+        ];
+        let valid = ProductOrderInput {
+            ordered_ids: vec![2, 1],
+            expected_positions: current.clone(),
+        };
+        assert!(validate_product_order(&valid, &current).is_ok());
+        let changed = vec![
+            ProductPosition { id: 1, position: 4 },
+            ProductPosition { id: 2, position: 2 },
+        ];
+        assert!(matches!(
+            validate_product_order(&valid, &changed),
+            Err(crate::error::ApiError::Conflict(_))
+        ));
+        assert!(matches!(
+            validate_product_order(&valid, &current[..1]),
+            Err(crate::error::ApiError::Conflict(_))
+        ));
+        let duplicate = ProductOrderInput {
+            ordered_ids: vec![1, 1],
+            expected_positions: current,
+        };
+        assert!(matches!(
+            validate_product_order(&duplicate, &[]),
+            Err(crate::error::ApiError::BadRequest(_))
+        ));
     }
 
     fn snapshot(lines: Vec<InvoiceLine>, chargeable: i64, donations: i64) -> InvoiceSnapshot {

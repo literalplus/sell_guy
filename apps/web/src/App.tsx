@@ -63,7 +63,7 @@ export default function App() {
   const reorderOriginalRef = useRef<Product[] | null>(null);
   const productOrderSavingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
-  const holdOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const holdOriginRef = useRef<{ x: number; y: number; pointerId: number; kind: 'touch' | 'pointer'; productId: number } | null>(null);
   const suppressProductClickRef = useRef(false);
   const reorderMovedRef = useRef(false);
   const [view, setView] = useState<View>('checkout');
@@ -240,7 +240,10 @@ export default function App() {
     reorderMovedRef.current = true;
     productsRef.current = next;
     setProducts(next);
-    setManagedProducts(next);
+    setManagedProducts(old => old.map(product => {
+      const position = next.find(item => item.id === product.id)?.position;
+      return position === undefined ? product : { ...product, position };
+    }).sort((a, b) => a.position - b.position || a.id - b.id));
   };
 
   const persistProductOrder = async () => {
@@ -258,13 +261,16 @@ export default function App() {
       if (!manager || !online) throw new Error('Reordering requires an online session');
       const token = await accessTokenFor(manager);
       if (!token) throw new Error('Session expired. Refresh the session before reordering products.');
-      await api.reorderProducts(token, ordered.map(product => product.id));
+      await api.reorderProducts(token, ordered.map(product => product.id), before.map(({ id, position }) => ({ id, position })));
       setStatus('Product order saved');
     } catch (error) {
       const original = [...before].sort((a, b) => a.position - b.position || a.id - b.id);
       productsRef.current = original;
       setProducts(original);
-      setManagedProducts(original);
+      setManagedProducts(old => old.map(product => {
+        const position = original.find(item => item.id === product.id)?.position;
+        return position === undefined ? product : { ...product, position };
+      }).sort((a, b) => a.position - b.position || a.id - b.id));
       setStatus(`Product order was not saved: ${message(error)}`);
     } finally {
       productOrderSavingRef.current = false;
@@ -283,19 +289,22 @@ export default function App() {
       const ordered = [...original].sort((a, b) => a.position - b.position || a.id - b.id);
       productsRef.current = ordered;
       setProducts(ordered);
-      setManagedProducts(ordered);
+      setManagedProducts(old => old.map(product => {
+        const position = ordered.find(item => item.id === product.id)?.position;
+        return position === undefined ? product : { ...product, position };
+      }).sort((a, b) => a.position - b.position || a.id - b.id));
     }
   };
 
-  const startProductHold = (event: React.PointerEvent<HTMLButtonElement>, product: Product) => {
-    if (!manager || !online || productOrderSavingRef.current || event.button !== 0) return;
+  const startProductHold = (product: Product, x: number, y: number, pointerId: number, kind: 'touch' | 'pointer') => {
+    if (!manager || !online || productOrderSavingRef.current || holdOriginRef.current) return;
     if (reorderProductIdRef.current !== null) {
-      holdOriginRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+      holdOriginRef.current = { x, y, pointerId, kind, productId: product.id };
       reorderMovedRef.current = false;
       return;
     }
     if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
-    holdOriginRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    holdOriginRef.current = { x, y, pointerId, kind, productId: product.id };
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
       reorderOriginalRef.current = structuredClone(productsRef.current);
@@ -328,7 +337,7 @@ export default function App() {
   useEffect(() => {
     const onPointerMove = (event: PointerEvent) => {
       const origin = holdOriginRef.current;
-      if (!origin || origin.pointerId !== event.pointerId) return;
+      if (!origin || origin.kind !== 'pointer' || origin.pointerId !== event.pointerId) return;
       if (origin && origin.pointerId === event.pointerId && holdTimerRef.current !== null) {
         if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 14) {
           window.clearTimeout(holdTimerRef.current);
@@ -343,7 +352,7 @@ export default function App() {
       if (Number.isInteger(targetId) && targetId > 0) moveProductInOrder(sourceId, targetId);
     };
     const onPointerUp = (event: PointerEvent) => {
-      if (!holdOriginRef.current || holdOriginRef.current.pointerId !== event.pointerId) return;
+      if (!holdOriginRef.current || holdOriginRef.current.kind !== 'pointer' || holdOriginRef.current.pointerId !== event.pointerId) return;
       if (reorderProductIdRef.current !== null) {
         holdOriginRef.current = null;
         if (reorderMovedRef.current) {
@@ -359,20 +368,89 @@ export default function App() {
       }
     };
     const onPointerCancel = (event: PointerEvent) => {
-      if (!holdOriginRef.current || holdOriginRef.current.pointerId !== event.pointerId) return;
+      if (!holdOriginRef.current || holdOriginRef.current.kind !== 'pointer' || holdOriginRef.current.pointerId !== event.pointerId) return;
       if (reorderProductIdRef.current !== null) {
         holdOriginRef.current = null;
         suppressProductClickRef.current = false;
         setStatus('Reorder active: touch and drag the product again, or tap its destination.');
       } else onPointerUp(event);
     };
+    const touchById = (touches: TouchList, id: number) => Array.from(touches).find(touch => touch.identifier === id);
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        if (holdOriginRef.current?.kind === 'touch' && reorderProductIdRef.current === null) {
+          if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+          holdOriginRef.current = null;
+        }
+        return;
+      }
+      if (!(event.target instanceof Element)) return;
+      const tile = event.target.closest<HTMLElement>('[data-product-id]');
+      const product = productsRef.current.find(item => item.id === Number(tile?.dataset.productId));
+      if (!product) return;
+      const touch = event.changedTouches[0];
+      startProductHold(product, touch.clientX, touch.clientY, touch.identifier, 'touch');
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const origin = holdOriginRef.current;
+      if (!origin || origin.kind !== 'touch') return;
+      const touch = touchById(event.changedTouches, origin.pointerId);
+      if (!touch) return;
+      if (reorderProductIdRef.current === null) {
+        if (Math.hypot(touch.clientX - origin.x, touch.clientY - origin.y) > 14) {
+          if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+          holdOriginRef.current = null;
+        }
+        return;
+      }
+      if (event.cancelable) event.preventDefault();
+      const target = document.elementFromPoint(touch.clientX, touch.clientY)?.closest<HTMLElement>('[data-product-id]');
+      const targetId = Number(target?.dataset.productId);
+      if (Number.isInteger(targetId) && targetId > 0) moveProductInOrder(reorderProductIdRef.current, targetId);
+    };
+    const onTouchEnd = (event: TouchEvent) => {
+      const origin = holdOriginRef.current;
+      if (!origin || origin.kind !== 'touch') return;
+      const touch = touchById(event.changedTouches, origin.pointerId);
+      if (!touch) return;
+      holdOriginRef.current = null;
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+      const sourceId = reorderProductIdRef.current;
+      if (sourceId === null) return;
+      if (event.cancelable) event.preventDefault();
+      const target = document.elementFromPoint(touch.clientX, touch.clientY)?.closest<HTMLElement>('[data-product-id]');
+      const targetId = Number(target?.dataset.productId ?? origin.productId);
+      if (!reorderMovedRef.current && targetId !== sourceId) moveProductInOrder(sourceId, targetId);
+      if (reorderMovedRef.current) void persistProductOrder();
+      suppressProductClickRef.current = true;
+      window.setTimeout(() => { suppressProductClickRef.current = false; }, 500);
+    };
+    const onTouchCancel = (event: TouchEvent) => {
+      const origin = holdOriginRef.current;
+      if (!origin || origin.kind !== 'touch' || !touchById(event.changedTouches, origin.pointerId)) return;
+      holdOriginRef.current = null;
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+      if (reorderProductIdRef.current !== null) setStatus('Reorder active: touch and drag the product again, or tap its destination.');
+    };
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEnd, { passive: false });
+    window.addEventListener('touchcancel', onTouchCancel);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
     };
   });
 
@@ -566,8 +644,11 @@ export default function App() {
       const product = productDraft ? await api.updateProduct(token, productDraft.id, input) : await api.createProduct(token, input);
       const next = [...managedProducts.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id);
       setManagedProducts(next);
-      if (!productDraft) {
-        const checkout = [...productsRef.current.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id);
+      if (!productDraft || productsRef.current.some(item => item.id === product.id)) {
+        const checkout = productDraft
+          ? productsRef.current.map(item => item.id === product.id ? { ...item, position: product.position } : item)
+          : [...productsRef.current, product];
+        checkout.sort((a, b) => a.position - b.position || a.id - b.id);
         productsRef.current = checkout;
         setProducts(checkout);
       }
@@ -649,7 +730,7 @@ export default function App() {
           <div className="relative">
             <div className="mb-2 flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{reorderProductId !== null ? 'Drag over another product or tap its destination; release to save.' : 'When online, hold a product for 7 seconds to reorder.'}</p>{reorderProductId !== null && <Button size="sm" variant="outline" onClick={cancelProductOrder}>Cancel reorder</Button>}</div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3">
-              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} onPointerDown={event => startProductHold(event, product)} onContextMenu={event => event.preventDefault()} onClick={() => {
+              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} onPointerDown={event => { if (event.pointerType !== 'touch' && event.button === 0) startProductHold(product, event.clientX, event.clientY, event.pointerId, 'pointer'); }} onContextMenu={event => event.preventDefault()} onClick={() => {
                 if (suppressProductClickRef.current) { suppressProductClickRef.current = false; return; }
                 if (reorderProductIdRef.current !== null) {
                   if (product.id !== reorderProductIdRef.current) {

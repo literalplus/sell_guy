@@ -48,6 +48,10 @@ deploying, or extending the current rewrite. The product decisions in
   migration startup behavior with the chosen SQLx version, database proxy, and
   rollout strategy; keep schema changes backward-compatible across rolling
   releases.
+- **Product-order API compatibility:** reorder requests include the catalog
+  positions observed by the browser and are rejected on conflict. Browsers
+  running the previous frontend must reload after an API upgrade before they can
+  reorder; this avoids overwriting a newer order.
 - **The browser ledger is best-effort local audit data.** It is not tamper-proof,
   backed up, synchronized, or available from another browser/device. Clearing
   browser storage loses it. Server invoices remain in PostgreSQL, but there is

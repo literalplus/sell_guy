@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import App from './App';
@@ -47,9 +47,11 @@ beforeEach(async () => {
   await updateState(() => createInitialState());
   vi.stubGlobal('PointerEvent', class extends MouseEvent {
     pointerId: number;
+    pointerType: string;
     constructor(type: string, init: PointerEventInit = {}) {
       super(type, init);
       this.pointerId = init.pointerId ?? 1;
+      this.pointerType = init.pointerType ?? 'mouse';
     }
   });
 });
@@ -86,7 +88,7 @@ it('adds a created product to checkout and includes it when reordering', async (
   fireEvent.pointerUp(destination, { pointerId: 1 });
   fireEvent.click(destination);
   vi.useRealTimers();
-  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1]));
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1], [{ id: 1, position: 0 }, { id: 2, position: 14 }]));
   expect((await loadState()).active_cart.lines).toHaveLength(0);
 });
 
@@ -120,6 +122,97 @@ it('keeps reorder mode available if a touch gesture is cancelled by the browser'
   fireEvent.pointerUp(destination, { pointerId: 2 });
   fireEvent.click(destination);
   vi.useRealTimers();
-  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1]));
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1], [{ id: 1, position: 0 }, { id: 2, position: 1 }]));
   expect((await loadState()).active_cart.lines).toHaveLength(0);
+});
+
+it('continues the original touch drag after a long hold, while allowing ordinary scrolling', async () => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValue([drink, tea]);
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  vi.stubGlobal('PointerEvent', class extends MouseEvent {
+    pointerId = 1;
+    pointerType = 'touch';
+  });
+  vi.stubGlobal('Touch', class {});
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn().mockReturnValue(destination) });
+  const touch = (x: number) => ({ identifier: 5, clientX: x, clientY: 10, target: source });
+
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1, pointerType: 'touch' });
+  fireEvent.touchStart(source, { touches: [touch(10)], changedTouches: [touch(10)] });
+  const scrollingMove = createEvent.touchMove(source, { touches: [touch(30)], changedTouches: [touch(30)], cancelable: true });
+  fireEvent(source, scrollingMove);
+  expect(scrollingMove.defaultPrevented).toBe(false);
+  act(() => vi.advanceTimersByTime(7000));
+  expect(source.classList.contains('product-tile-reordering')).toBe(false);
+  fireEvent.touchEnd(source, { touches: [], changedTouches: [touch(30)] });
+
+  fireEvent.touchStart(source, { touches: [touch(10)], changedTouches: [touch(10)] });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerCancel(source, { pointerId: 1, pointerType: 'touch' });
+  const draggingMove = createEvent.touchMove(source, { touches: [touch(30)], changedTouches: [touch(30)], cancelable: true });
+  fireEvent(source, draggingMove);
+  expect(draggingMove.defaultPrevented).toBe(true);
+  fireEvent.touchEnd(source, { touches: [], changedTouches: [touch(30)], cancelable: true });
+  vi.useRealTimers();
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1], [{ id: 1, position: 0 }, { id: 2, position: 1 }]));
+  expect((await loadState()).active_cart.lines).toHaveLength(0);
+  Reflect.deleteProperty(document, 'elementFromPoint');
+});
+
+it('uses the saved product order as the baseline for the next drag', async () => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  const water: Product = { ...drink, id: 3, name: 'Water', position: 2 };
+  mocks.api.products.mockResolvedValue([drink, tea, water]);
+  mocks.api.updateProduct.mockResolvedValue({ ...drink, position: 4, price_cents: 700 });
+  render(<App />);
+  await screen.findByRole('button', { name: /Drink/ });
+  fireEvent.click(screen.getByRole('button', { name: /Products/ }));
+  fireEvent.click(within(screen.getByRole('row', { name: /Drink/ })).getByRole('button', { name: 'Edit' }));
+  fireEvent.change(screen.getByLabelText('Order'), { target: { value: '4' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(mocks.api.updateProduct).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: /Checkout/ }));
+  const source = await screen.findByRole('button', { name: /Tea/ });
+  const destination = screen.getByRole('button', { name: /Drink/ });
+  expect(destination.textContent).toContain('5,00');
+
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source);
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination);
+  vi.useRealTimers();
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [3, 1, 2], [
+    { id: 2, position: 1 }, { id: 3, position: 2 }, { id: 1, position: 4 },
+  ]));
+});
+
+it('restores the checkout order and reports a concurrent catalog change', async () => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValue([drink, tea]);
+  mocks.api.reorderProducts.mockRejectedValue(new mocks.ApiError(409, 'product order changed elsewhere; reload the catalog and try again'));
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source);
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination);
+  vi.useRealTimers();
+  await screen.findByText(/product order changed elsewhere/i);
+  expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['1', '2']);
 });
