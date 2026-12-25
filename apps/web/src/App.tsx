@@ -85,6 +85,8 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const uploadInProgress = useRef(false);
   const [productDraft, setProductDraft] = useState<Product | null>(null);
+  const productDraftRef = useRef<Product | null>(null);
+  productDraftRef.current = productDraft;
   const [productForm, setProductForm] = useState(initialProductForm);
   const [productError, setProductError] = useState('');
   const [now, setNow] = useState(() => new Date());
@@ -262,6 +264,12 @@ export default function App() {
       const token = await accessTokenFor(manager);
       if (!token) throw new Error('Session expired. Refresh the session before reordering products.');
       await api.reorderProducts(token, ordered.map(product => product.id), before.map(({ id, position }) => ({ id, position })));
+      const draft = productDraftRef.current;
+      const updatedPosition = ordered.find(product => product.id === draft?.id)?.position;
+      if (draft && updatedPosition !== undefined && updatedPosition !== draft.position) {
+        setProductForm(form => form.position === String(draft.position) ? { ...form, position: String(updatedPosition) } : form);
+        setProductDraft(current => current?.id === draft.id ? { ...current, position: updatedPosition } : current);
+      }
       setStatus('Product order saved');
     } catch (error) {
       const original = [...before].sort((a, b) => a.position - b.position || a.id - b.id);
@@ -386,6 +394,7 @@ export default function App() {
         return;
       }
       if (!(event.target instanceof Element)) return;
+      if (reorderProductIdRef.current === null) suppressProductClickRef.current = false;
       const tile = event.target.closest<HTMLElement>('[data-product-id]');
       const product = productsRef.current.find(item => item.id === Number(tile?.dataset.productId));
       if (!product) return;
@@ -641,7 +650,7 @@ export default function App() {
     try {
       const token = await accessTokenFor(manager);
       if (!token) { setProductError('Your session expired. Use Refresh session to renew it or sign in again to edit products.'); return; }
-      const product = productDraft ? await api.updateProduct(token, productDraft.id, input) : await api.createProduct(token, input);
+      const product = productDraft ? await api.updateProduct(token, productDraft.id, input, productDraft.position) : await api.createProduct(token, input);
       const next = [...managedProducts.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id);
       setManagedProducts(next);
       if (!productDraft || productsRef.current.some(item => item.id === product.id)) {
@@ -730,8 +739,8 @@ export default function App() {
           <div className="relative">
             <div className="mb-2 flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{reorderProductId !== null ? 'Drag over another product or tap its destination; release to save.' : 'When online, hold a product for 7 seconds to reorder.'}</p>{reorderProductId !== null && <Button size="sm" variant="outline" onClick={cancelProductOrder}>Cancel reorder</Button>}</div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3">
-              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} onPointerDown={event => { if (event.pointerType !== 'touch' && event.button === 0) startProductHold(product, event.clientX, event.clientY, event.pointerId, 'pointer'); }} onContextMenu={event => event.preventDefault()} onClick={() => {
-                if (suppressProductClickRef.current) { suppressProductClickRef.current = false; return; }
+              {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} onPointerDown={event => { if (event.pointerType !== 'touch' && event.button === 0) { if (reorderProductIdRef.current === null) suppressProductClickRef.current = false; startProductHold(product, event.clientX, event.clientY, event.pointerId, 'pointer'); } }} onContextMenu={event => event.preventDefault()} onClick={event => {
+                if (suppressProductClickRef.current && event.detail !== 0) { suppressProductClickRef.current = false; return; }
                 if (reorderProductIdRef.current !== null) {
                   if (product.id !== reorderProductIdRef.current) {
                     moveProductInOrder(reorderProductIdRef.current, product.id);

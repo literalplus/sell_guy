@@ -60,6 +60,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(document, 'elementFromPoint');
 });
 
 it('adds a created product to checkout and includes it when reordering', async () => {
@@ -163,6 +164,51 @@ it('continues the original touch drag after a long hold, while allowing ordinary
   Reflect.deleteProperty(document, 'elementFromPoint');
 });
 
+it.each([
+  [false, false], [false, true], [true, false], [true, true],
+])('accepts a new touch sale after reordering (synthetic click: %s, same product: %s)', async (syntheticClick, sameProduct) => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValue([drink, tea]);
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn().mockReturnValue(destination) });
+  const touch = (target: HTMLElement, x: number) => ({ identifier: 5, clientX: x, clientY: 10, target });
+
+  vi.useFakeTimers();
+  fireEvent.touchStart(source, { touches: [touch(source, 10)], changedTouches: [touch(source, 10)] });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.touchMove(source, { touches: [touch(source, 30)], changedTouches: [touch(source, 30)], cancelable: true });
+  fireEvent.touchEnd(source, { touches: [], changedTouches: [touch(source, 30)], cancelable: true });
+  if (syntheticClick) fireEvent.click(source, { detail: 1 });
+  const nextProduct = sameProduct ? source : destination;
+  fireEvent.touchStart(nextProduct, { touches: [touch(nextProduct, 30)], changedTouches: [touch(nextProduct, 30)] });
+  fireEvent.touchEnd(nextProduct, { touches: [], changedTouches: [touch(nextProduct, 30)], cancelable: true });
+  fireEvent.click(nextProduct, { detail: 1 });
+  vi.useRealTimers();
+
+  await waitFor(async () => expect((await loadState()).active_cart.lines.map(line => line.product_id)).toEqual([sameProduct ? 1 : 2]));
+  expect((await loadState()).cash_balance_cents).toBe(500);
+});
+
+it('accepts keyboard activation immediately after touch reordering', async () => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValue([drink, tea]);
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn().mockReturnValue(destination) });
+  const touch = (x: number) => ({ identifier: 5, clientX: x, clientY: 10, target: source });
+  vi.useFakeTimers();
+  fireEvent.touchStart(source, { touches: [touch(10)], changedTouches: [touch(10)] });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.touchMove(source, { touches: [touch(30)], changedTouches: [touch(30)], cancelable: true });
+  fireEvent.touchEnd(source, { touches: [], changedTouches: [touch(30)], cancelable: true });
+  fireEvent.click(destination, { detail: 0 });
+  vi.useRealTimers();
+  await waitFor(async () => expect((await loadState()).active_cart.lines.map(line => line.product_id)).toEqual([2]));
+});
+
 it('uses the saved product order as the baseline for the next drag', async () => {
   const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
   const water: Product = { ...drink, id: 3, name: 'Water', position: 2 };
@@ -215,4 +261,51 @@ it('restores the checkout order and reports a concurrent catalog change', async 
   vi.useRealTimers();
   await screen.findByText(/product order changed elsewhere/i);
   expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['1', '2']);
+});
+
+it.each([false, true])('preserves a reordered position in an open product edit (position explicitly edited: %s)', async explicitPosition => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValue([drink, tea]);
+  mocks.api.updateProduct.mockImplementation(async (_token, _id, input) => ({ ...drink, ...input }));
+  render(<App />);
+  await screen.findByRole('button', { name: /Drink/ });
+  fireEvent.click(screen.getByRole('button', { name: /Products/ }));
+  fireEvent.click(within(screen.getByRole('row', { name: /Drink/ })).getByRole('button', { name: 'Edit' }));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Edited drink' } });
+  if (explicitPosition) fireEvent.change(screen.getByLabelText('Order'), { target: { value: '5' } });
+  fireEvent.click(screen.getByRole('button', { name: /Checkout/ }));
+  const source = screen.getByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source);
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination);
+  vi.useRealTimers();
+  await screen.findByText('Product order saved');
+  fireEvent.click(screen.getByRole('button', { name: /Products/ }));
+  expect((screen.getByLabelText('Order') as HTMLInputElement).value).toBe(explicitPosition ? '5' : '1');
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(mocks.api.updateProduct).toHaveBeenCalledWith('token', 1, expect.objectContaining({
+    name: 'Edited drink', position: explicitPosition ? 5 : 1,
+  }), 1));
+});
+
+it('keeps an edit open when the server reports a changed position', async () => {
+  mocks.api.updateProduct.mockRejectedValue(new mocks.ApiError(409, 'product order changed; reopen the product before saving'));
+  render(<App />);
+  await screen.findByRole('button', { name: /Drink/ });
+  fireEvent.click(screen.getByRole('button', { name: /Products/ }));
+  fireEvent.click(within(screen.getByRole('row', { name: /Drink/ })).getByRole('button', { name: 'Edit' }));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Edited drink' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByRole('alert');
+  expect(screen.getByRole('alert').textContent).toContain('product order changed');
+  expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Edited drink');
+  expect(mocks.api.updateProduct).toHaveBeenCalledWith('token', 1, expect.anything(), 0);
 });

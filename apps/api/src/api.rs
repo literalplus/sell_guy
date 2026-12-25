@@ -14,8 +14,8 @@ use crate::{
     auth::AuthenticatedUser,
     domain::{
         InvoiceResponse, InvoiceSnapshot, Product, ProductInput, ProductOrderInput,
-        ProductPosition, idempotency_payload_matches, validate_product, validate_product_order,
-        validate_snapshot,
+        ProductPosition, ProductUpdate, idempotency_payload_matches, validate_product,
+        validate_product_order, validate_snapshot,
     },
     error::ApiError,
 };
@@ -50,13 +50,31 @@ pub async fn create_product(
 pub async fn update_product(
     State(state): State<AppState>,
     Path(id): Path<i32>,
-    Json(input): Json<ProductInput>,
+    Json(update): Json<ProductUpdate>,
 ) -> Result<Json<Product>, ApiError> {
+    let input = update.product;
     validate_product(&input).map_err(ApiError::BadRequest)?;
+    if update.expected_position < 0 {
+        return Err(ApiError::BadRequest(
+            "expected position cannot be negative".into(),
+        ));
+    }
     let product = sqlx::query_as::<_, Product>(
-        "UPDATE products SET name = $2, display_name = $3, price_cents = $4, position = $5, color = $6, enabled = $7 WHERE id = $1 RETURNING id, name, display_name, price_cents, position, color, enabled"
-    ).bind(id).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.color).bind(input.enabled)
-        .fetch_optional(&state.pool).await?.ok_or(ApiError::NotFound)?;
+        "UPDATE products SET name = $2, display_name = $3, price_cents = $4, position = $5, color = $6, enabled = $7 WHERE id = $1 AND position = $8 RETURNING id, name, display_name, price_cents, position, color, enabled"
+    ).bind(id).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.color).bind(input.enabled).bind(update.expected_position)
+        .fetch_optional(&state.pool).await?;
+    let Some(product) = product else {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM products WHERE id = $1)")
+                .bind(id)
+                .fetch_one(&state.pool)
+                .await?;
+        return Err(if exists {
+            ApiError::Conflict("product order changed; reopen the product before saving".into())
+        } else {
+            ApiError::NotFound
+        });
+    };
     Ok(Json(product))
 }
 
@@ -148,4 +166,86 @@ pub async fn submit_invoice(
             created: false,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    #[ignore = "requires SELL_GUY_TEST_DATABASE_URL pointing to a disposable PostgreSQL database"]
+    async fn product_edit_rejects_a_stale_reordered_position() {
+        let url = std::env::var("SELL_GUY_TEST_DATABASE_URL").expect("test database URL required");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TEMP TABLE products (id integer PRIMARY KEY, name text NOT NULL, display_name text, price_cents bigint NOT NULL, position integer NOT NULL, color text NOT NULL, enabled boolean NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO products VALUES (1, 'Tea', NULL, 100, 3, 'olive', true)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let runtime = crate::config::RuntimeConfig {
+            issuer: String::new(),
+            client_id: String::new(),
+            audience: String::new(),
+            scope: String::new(),
+            redirect_uri: String::new(),
+            post_logout_redirect_uri: String::new(),
+        };
+        let state = AppState {
+            pool: pool.clone(),
+            config: Arc::new(crate::config::AppConfig {
+                api_host: String::new(),
+                api_port: 0,
+                static_dir: String::new(),
+                oidc_issuer: String::new(),
+                oidc_audience: String::new(),
+                runtime,
+            }),
+            http: reqwest::Client::new(),
+            jwks: Arc::new(tokio::sync::RwLock::new(crate::JwksCache {
+                keys: serde_json::from_str(r#"{"keys":[]}"#).unwrap(),
+                fetched_at: std::time::Instant::now(),
+            })),
+            jwks_uri: Arc::new(String::new()),
+            jwks_refresh: Arc::new(tokio::sync::Mutex::new(None)),
+        };
+        let update = |expected_position, position| ProductUpdate {
+            product: ProductInput {
+                name: "Edited".into(),
+                display_name: None,
+                price_cents: 200,
+                position,
+                color: "olive".into(),
+                enabled: true,
+            },
+            expected_position,
+        };
+        assert!(matches!(
+            update_product(State(state.clone()), Path(1), Json(update(0, 0))).await,
+            Err(ApiError::Conflict(_))
+        ));
+        let unchanged: (String, i32) =
+            sqlx::query_as("SELECT name, position FROM products WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(unchanged, ("Tea".into(), 3));
+        let Json(updated) = update_product(State(state.clone()), Path(1), Json(update(3, 3)))
+            .await
+            .unwrap();
+        assert_eq!((updated.name.as_str(), updated.position), ("Edited", 3));
+        assert!(matches!(
+            update_product(State(state), Path(2), Json(update(0, 0))).await,
+            Err(ApiError::NotFound)
+        ));
+    }
 }

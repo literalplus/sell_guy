@@ -22,7 +22,7 @@ export const api = {
   runtimeConfig: () => request<RuntimeConfig>('/runtime-config'),
   products: (token: string) => request<Product[]>('/products', token),
   createProduct: (token: string, product: ProductInput) => request<Product>('/products', token, { method: 'POST', body: JSON.stringify(product) }),
-  updateProduct: (token: string, id: number, product: ProductInput) => request<Product>(`/products/${id}`, token, { method: 'PUT', body: JSON.stringify(product) }),
+  updateProduct: (token: string, id: number, product: ProductInput, expected_position: number) => request<Product>(`/products/${id}`, token, { method: 'PUT', body: JSON.stringify({ ...product, expected_position }) }),
   reorderProducts: (token: string, ordered_ids: number[], expected_positions: Pick<Product, 'id' | 'position'>[]) => request<void>('/products/order', token, { method: 'PUT', body: JSON.stringify({ ordered_ids, expected_positions }) }),
   submitInvoice: (token: string, snapshot: InvoiceSnapshot) => request<{ invoice_id: string; received_at: string; created: boolean }>('/invoices', token, { method: 'POST', body: JSON.stringify(snapshot) }),
 };

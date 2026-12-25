@@ -36,22 +36,25 @@ deploying, or extending the current rewrite. The product decisions in
   the target shared PostgreSQL service or an Authentik tenant. Verify real
   credentials/grants, login/token claims, and deployed ingress/redirect values
   in staging.
-- **Database-backed behavior has unit-level, not integration-level, coverage.**
+- **Most database-backed behavior lacks integration-level coverage.**
   Tests cover invoice validation and identical-versus-conflicting payload
   comparison. PostgreSQL uniqueness and concurrent submissions still lack
   automated integration tests. The one-time seed was manually checked against
   PostgreSQL, but its preservation scenario should be added to an automated
   migration test. The current migration's `ON CONFLICT DO NOTHING` plus SQLx
   migration history is designed to seed only once.
+- A targeted, ignored PostgreSQL test checks stale product-edit positions against
+  a temporary table. Run it with a disposable database using
+  `SELL_GUY_TEST_DATABASE_URL=... cargo test --manifest-path apps/api/Cargo.toml product_edit_rejects_a_stale_reordered_position -- --ignored`.
 - **The app applies migrations at startup.** The runtime database role needs
   DDL rights. The chart defaults to one replica. Before scaling out, validate
   migration startup behavior with the chosen SQLx version, database proxy, and
   rollout strategy; keep schema changes backward-compatible across rolling
   releases.
-- **Product-order API compatibility:** reorder requests include the catalog
-  positions observed by the browser and are rejected on conflict. Browsers
-  running the previous frontend must reload after an API upgrade before they can
-  reorder; this avoids overwriting a newer order.
+- **Product-order API compatibility:** reorder and product-edit requests include
+  the positions observed by the browser and are rejected on conflict. Browsers
+  running an older frontend must reload after an API upgrade before they can
+  reorder or edit products; this avoids overwriting a newer order.
 - **The browser ledger is best-effort local audit data.** It is not tamper-proof,
   backed up, synchronized, or available from another browser/device. Clearing
   browser storage loses it. Server invoices remain in PostgreSQL, but there is

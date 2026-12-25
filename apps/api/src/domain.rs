@@ -54,6 +54,13 @@ pub struct ProductInput {
 }
 
 #[derive(Deserialize)]
+pub struct ProductUpdate {
+    #[serde(flatten)]
+    pub product: ProductInput,
+    pub expected_position: i32,
+}
+
+#[derive(Deserialize)]
 pub struct ProductOrderInput {
     pub ordered_ids: Vec<i32>,
     pub expected_positions: Vec<ProductPosition>,
@@ -244,6 +251,20 @@ mod tests {
             ..product
         };
         assert!(validate_product(&invalid).is_err());
+    }
+
+    #[test]
+    fn product_updates_require_the_expected_position() {
+        let payload = serde_json::json!({
+            "name": "Tea", "display_name": null, "price_cents": 100,
+            "position": 2, "color": "olive", "enabled": true
+        });
+        assert!(serde_json::from_value::<ProductUpdate>(payload.clone()).is_err());
+        let mut checked = payload;
+        checked["expected_position"] = serde_json::json!(0);
+        let update = serde_json::from_value::<ProductUpdate>(checked).unwrap();
+        assert_eq!(update.expected_position, 0);
+        assert_eq!(update.product.position, 2);
     }
 
     #[test]
