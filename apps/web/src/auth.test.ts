@@ -65,8 +65,7 @@ describe('access token refresh', () => {
 
     const first = accessTokenFor(manager);
     const second = accessTokenFor(manager);
-    await Promise.resolve();
-    expect(signinSilent).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(signinSilent).toHaveBeenCalledTimes(1));
 
     finishRefresh(refreshed as User);
     await expect(Promise.all([first, second])).resolves.toEqual(['fresh-token', 'fresh-token']);
@@ -99,5 +98,70 @@ describe('access token refresh', () => {
 
     await expect(tryRefreshSession(manager)).resolves.toBeNull();
     expect(signinSilent).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('shares a refresh between manual and automatic requests (manual starts first: %s)', async manualFirst => {
+    const current = { access_token: 'expired', expires_at: Date.now() / 1000 - 1, refresh_token: 'refresh' };
+    const refreshed = { access_token: 'fresh', expires_at: Date.now() / 1000 + 60 };
+    let finishRefresh!: (user: User) => void;
+    const signinSilent = vi.fn(() => new Promise<User>(resolve => { finishRefresh = resolve; }));
+    const manager = { getUser: vi.fn().mockResolvedValue(current), signinSilent } as never;
+    let manual: Promise<User | null>;
+    let automatic: Promise<string | null>;
+    if (manualFirst) {
+      manual = tryRefreshSession(manager);
+      automatic = accessTokenFor(manager);
+    } else {
+      automatic = accessTokenFor(manager);
+      await vi.waitFor(() => expect(signinSilent).toHaveBeenCalledTimes(1));
+      manual = tryRefreshSession(manager);
+    }
+    await vi.waitFor(() => expect(signinSilent).toHaveBeenCalledTimes(1));
+    finishRefresh(refreshed as User);
+    await expect(Promise.all([manual, automatic])).resolves.toEqual([refreshed, 'fresh']);
+    expect(signinSilent).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks a stale user read after a concurrent refresh has finished', async () => {
+    const expired = { access_token: 'expired', expires_at: Date.now() / 1000 - 1, refresh_token: 'old' };
+    const refreshed = { access_token: 'fresh', expires_at: Date.now() / 1000 + 60, refresh_token: 'new' };
+    let releaseOldRead!: (user: typeof expired) => void;
+    const getUser = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { releaseOldRead = resolve; }))
+      .mockResolvedValueOnce(expired)
+      .mockResolvedValue(refreshed);
+    const signinSilent = vi.fn().mockResolvedValue(refreshed);
+    const manager = { getUser, signinSilent } as never;
+
+    const automatic = accessTokenFor(manager);
+    await expect(tryRefreshSession(manager)).resolves.toEqual(refreshed);
+    releaseOldRead(expired);
+    await expect(automatic).resolves.toBe('fresh');
+    expect(signinSilent).toHaveBeenCalledOnce();
+  });
+
+  it('clears a failed shared refresh so a later attempt can succeed', async () => {
+    const user = { access_token: 'expired', expires_at: Date.now() / 1000 - 1, refresh_token: 'refresh' };
+    const refreshed = { access_token: 'fresh', expires_at: Date.now() / 1000 + 60 };
+    const signinSilent = vi.fn().mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(refreshed);
+    const manager = { getUser: vi.fn().mockResolvedValue(user), signinSilent } as never;
+    await expect(tryRefreshSession(manager)).resolves.toBeNull();
+    await expect(tryRefreshSession(manager)).resolves.toEqual(refreshed);
+    expect(signinSilent).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares a forced refresh between simultaneous manual and upload requests', async () => {
+    const user = { access_token: 'valid', expires_at: Date.now() / 1000 + 60, refresh_token: 'refresh' };
+    const refreshed = { access_token: 'fresh', expires_at: Date.now() / 1000 + 60 };
+    let finishRefresh!: (user: User) => void;
+    const signinSilent = vi.fn(() => new Promise<User>(resolve => { finishRefresh = resolve; }));
+    const manager = { getUser: vi.fn().mockResolvedValue(user), signinSilent } as never;
+    const first = tryRefreshSession(manager);
+    const second = tryRefreshSession(manager);
+    const token = accessTokenFor(manager);
+    await vi.waitFor(() => expect(signinSilent).toHaveBeenCalledTimes(1));
+    finishRefresh(refreshed as User);
+    await expect(Promise.all([first, second, token])).resolves.toEqual([refreshed, refreshed, 'fresh']);
+    expect(signinSilent).toHaveBeenCalledOnce();
   });
 });

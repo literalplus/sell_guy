@@ -33,26 +33,33 @@ export function isAuthenticated(user: User | null): user is User {
   return user !== null && !accessTokenExpired(user) && Boolean(user.access_token);
 }
 
-async function userWithValidAccessToken(manager: UserManager, current: User | null): Promise<User | null> {
-  if (!current?.access_token) return null;
-  if (!accessTokenExpired(current)) return current;
-
-  // Without a refresh token signinSilent falls back to an iframe authorization
-  // request, creating OIDC state. Expired sessions without refresh tokens must
-  // sign in again instead.
-  if (!current.refresh_token) return null;
-
+async function sharedRefresh(manager: UserManager, force: boolean): Promise<User | null> {
   let refresh = refreshes.get(manager);
   if (!refresh) {
-    refresh = manager.signinSilent().catch(() => null);
+    refresh = (async () => {
+      const current = await manager.getUser();
+      // Another refresh may have completed after the caller read the user.
+      if (!force && isAuthenticated(current)) return current;
+      // Without a refresh token signinSilent would fall back to an iframe.
+      if (!current?.refresh_token) return null;
+      const refreshed = await manager.signinSilent();
+      return isAuthenticated(refreshed) ? refreshed : null;
+    })().catch(() => null);
     refreshes.set(manager, refresh);
   }
   try {
-    const refreshed = await refresh;
-    return isAuthenticated(refreshed) ? refreshed : null;
+    return await refresh;
   } finally {
     if (refreshes.get(manager) === refresh) refreshes.delete(manager);
   }
+}
+
+async function userWithValidAccessToken(manager: UserManager, current: User | null): Promise<User | null> {
+  const pending = refreshes.get(manager);
+  if (pending) return pending;
+  if (!current?.access_token) return null;
+  if (!accessTokenExpired(current)) return current;
+  return sharedRefresh(manager, false);
 }
 
 export async function callbackOrStoredUser(manager: UserManager): Promise<User | null> {
@@ -77,12 +84,5 @@ export async function accessTokenFor(manager: UserManager): Promise<string | nul
 }
 
 export async function tryRefreshSession(manager: UserManager): Promise<User | null> {
-  try {
-    const current = await manager.getUser();
-    if (!current?.refresh_token) return null;
-    const refreshed = await manager.signinSilent();
-    return isAuthenticated(refreshed) ? refreshed : null;
-  } catch {
-    return null;
-  }
+  return sharedRefresh(manager, true);
 }

@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => {
       signinRedirect: vi.fn(),
       signoutRedirect: vi.fn(),
     },
+    refreshSession: vi.fn(),
   };
 });
 
@@ -34,7 +35,7 @@ vi.mock('./auth', () => ({
   isAuthenticated: (user: unknown) => Boolean(user),
   accessTokenFor: async () => 'token',
   startOidcStateCleanup: () => () => undefined,
-  tryRefreshSession: async () => null,
+  tryRefreshSession: (...args: unknown[]) => mocks.refreshSession(...args),
 }));
 
 const drink: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true };
@@ -44,6 +45,7 @@ beforeEach(async () => {
   mocks.api.runtimeConfig.mockResolvedValue({});
   mocks.api.products.mockResolvedValue([drink]);
   mocks.api.reorderProducts.mockResolvedValue(undefined);
+  mocks.refreshSession.mockResolvedValue(null);
   await updateState(() => createInitialState());
   vi.stubGlobal('PointerEvent', class extends MouseEvent {
     pointerId: number;
@@ -238,6 +240,139 @@ it('uses the saved product order as the baseline for the next drag', async () =>
   vi.useRealTimers();
   await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [3, 1, 2], [
     { id: 2, position: 1 }, { id: 3, position: 2 }, { id: 1, position: 4 },
+  ]));
+});
+
+it('restores the original positions after dragging away and back', async () => {
+  const originalDrink: Product = { ...drink, position: 7 };
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
+  mocks.api.products.mockResolvedValue([originalDrink, tea]);
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn().mockReturnValue(destination) });
+
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 20, clientY: 10 });
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 10, clientY: 10 });
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  act(() => vi.advanceTimersByTime(0));
+  expect(mocks.api.reorderProducts).not.toHaveBeenCalled();
+
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination, { detail: 1 });
+  vi.useRealTimers();
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1], [
+    { id: 1, position: 7 }, { id: 2, position: 20 },
+  ]));
+});
+
+it('uses original positions for a product edit after a no-op drag', async () => {
+  const originalDrink: Product = { ...drink, position: 7 };
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
+  mocks.api.products.mockResolvedValueOnce([originalDrink, tea]).mockImplementationOnce(() => new Promise<Product[]>(() => undefined));
+  mocks.api.updateProduct.mockResolvedValue(originalDrink);
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn().mockReturnValue(destination) });
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 20, clientY: 10 });
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 10, clientY: 10 });
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  vi.useRealTimers();
+  fireEvent.click(screen.getByRole('button', { name: /Products/ }));
+  fireEvent.click(within(screen.getByRole('row', { name: /Drink/ })).getByRole('button', { name: 'Edit' }));
+  expect((screen.getByLabelText('Order') as HTMLInputElement).value).toBe('7');
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(mocks.api.updateProduct).toHaveBeenCalledWith('token', 1, expect.objectContaining({ position: 7 }), 7));
+});
+
+it.each([false, true])('ignores a stale session-refresh catalog response (response after save: %s)', async responseAfterSave => {
+  const originalDrink: Product = { ...drink, position: 7 };
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
+  const original = [originalDrink, tea];
+  let finishFetch!: (products: Product[]) => void;
+  let finishSave!: () => void;
+  mocks.api.products.mockResolvedValueOnce(original).mockImplementationOnce(() => new Promise<Product[]>(resolve => { finishFetch = resolve; }));
+  mocks.api.reorderProducts.mockImplementationOnce(() => new Promise<void>(resolve => { finishSave = resolve; }));
+  mocks.refreshSession.mockResolvedValue({ access_token: 'fresh-token', profile: { email: 'operator@example.test' } });
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination, { detail: 1 });
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.api.reorderProducts).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: /Refresh session/ }));
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.api.products).toHaveBeenCalledTimes(2);
+
+  if (!responseAfterSave) await act(async () => { finishFetch(original); await Promise.resolve(); });
+  expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['2', '1']);
+  await act(async () => { finishSave(); await Promise.resolve(); });
+  if (responseAfterSave) await act(async () => { finishFetch(original); await Promise.resolve(); });
+  expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['2', '1']);
+
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination, { detail: 1 });
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  vi.useRealTimers();
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenNthCalledWith(2, 'token', [1, 2], [
+    { id: 2, position: 0 }, { id: 1, position: 1 },
+  ]));
+});
+
+it('ignores a catalog response that arrives during an active drag', async () => {
+  const originalDrink: Product = { ...drink, position: 7 };
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
+  const original = [originalDrink, tea];
+  let finishFetch!: (products: Product[]) => void;
+  mocks.api.products.mockResolvedValueOnce(original).mockImplementationOnce(() => new Promise<Product[]>(resolve => { finishFetch = resolve; }));
+  mocks.refreshSession.mockResolvedValue({ access_token: 'fresh-token', profile: { email: 'operator@example.test' } });
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn().mockReturnValue(destination) });
+  vi.useFakeTimers();
+  fireEvent.click(screen.getByRole('button', { name: /Refresh session/ }));
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.api.products).toHaveBeenCalledTimes(2);
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.pointerMove(window, { pointerId: 1, clientX: 20, clientY: 10 });
+  await act(async () => { finishFetch(original); await Promise.resolve(); });
+  expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['2', '1']);
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  vi.useRealTimers();
+  await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1], [
+    { id: 1, position: 7 }, { id: 2, position: 20 },
   ]));
 });
 

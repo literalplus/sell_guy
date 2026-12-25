@@ -57,6 +57,7 @@ export default function App() {
   const authInitialization = useRef<{ runtime: RuntimeConfig; manager: ReturnType<typeof createUserManager>; session: Promise<User | null> } | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const productsRef = useRef<Product[]>([]);
+  const catalogGenerationRef = useRef(0);
   const [managedProducts, setManagedProducts] = useState<Product[]>([]);
   const [reorderProductId, setReorderProductId] = useState<number | null>(null);
   const reorderProductIdRef = useRef<number | null>(null);
@@ -181,15 +182,17 @@ export default function App() {
   useEffect(() => {
     if (!manager || !user?.access_token) return;
     let active = true;
+    const generation = catalogGenerationRef.current;
     accessTokenFor(manager).then(token => {
       if (active && token) return api.products(token).then(result => {
+        if (!active || generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) return;
         const ordered = [...result].sort((a, b) => a.position - b.position || a.id - b.id);
         productsRef.current = ordered;
         setProducts(ordered);
         setManagedProducts(ordered);
       });
     }).catch(error => {
-      if (active && online) setStatus(`Catalog could not be loaded: ${message(error)}`);
+      if (active && generation === catalogGenerationRef.current && online) setStatus(`Catalog could not be loaded: ${message(error)}`);
     });
     return () => { active = false; };
   }, [manager, user?.access_token, online]);
@@ -248,6 +251,18 @@ export default function App() {
     }).sort((a, b) => a.position - b.position || a.id - b.id));
   };
 
+  const restoreProductPositions = (before: Product[]) => {
+    const positions = new Map(before.map(product => [product.id, product.position]));
+    const restore = (items: Product[]) => items.map(product => {
+      const position = positions.get(product.id);
+      return position === undefined ? product : { ...product, position };
+    }).sort((a, b) => a.position - b.position || a.id - b.id);
+    const restored = restore(productsRef.current);
+    productsRef.current = restored;
+    setProducts(restored);
+    setManagedProducts(restore);
+  };
+
   const persistProductOrder = async () => {
     const before = reorderOriginalRef.current;
     const ordered = [...productsRef.current].sort((a, b) => a.position - b.position || a.id - b.id);
@@ -257,7 +272,12 @@ export default function App() {
     if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
     holdTimerRef.current = null;
     reorderOriginalRef.current = null;
-    if (!before || before.every((product, index) => ordered[index]?.id === product.id)) return;
+    if (!before) return;
+    if (before.length === ordered.length && before.every((product, index) => ordered[index]?.id === product.id)) {
+      restoreProductPositions(before);
+      catalogGenerationRef.current += 1;
+      return;
+    }
     productOrderSavingRef.current = true;
     try {
       if (!manager || !online) throw new Error('Reordering requires an online session');
@@ -272,15 +292,10 @@ export default function App() {
       }
       setStatus('Product order saved');
     } catch (error) {
-      const original = [...before].sort((a, b) => a.position - b.position || a.id - b.id);
-      productsRef.current = original;
-      setProducts(original);
-      setManagedProducts(old => old.map(product => {
-        const position = original.find(item => item.id === product.id)?.position;
-        return position === undefined ? product : { ...product, position };
-      }).sort((a, b) => a.position - b.position || a.id - b.id));
+      restoreProductPositions(before);
       setStatus(`Product order was not saved: ${message(error)}`);
     } finally {
+      catalogGenerationRef.current += 1;
       productOrderSavingRef.current = false;
     }
   };
@@ -294,13 +309,8 @@ export default function App() {
     const original = reorderOriginalRef.current;
     reorderOriginalRef.current = null;
     if (original) {
-      const ordered = [...original].sort((a, b) => a.position - b.position || a.id - b.id);
-      productsRef.current = ordered;
-      setProducts(ordered);
-      setManagedProducts(old => old.map(product => {
-        const position = ordered.find(item => item.id === product.id)?.position;
-        return position === undefined ? product : { ...product, position };
-      }).sort((a, b) => a.position - b.position || a.id - b.id));
+      restoreProductPositions(original);
+      catalogGenerationRef.current += 1;
     }
   };
 
@@ -315,6 +325,7 @@ export default function App() {
     holdOriginRef.current = { x, y, pointerId, kind, productId: product.id };
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
+      catalogGenerationRef.current += 1;
       reorderOriginalRef.current = structuredClone(productsRef.current);
       reorderProductIdRef.current = product.id;
       reorderMovedRef.current = false;
@@ -340,6 +351,18 @@ export default function App() {
       authRedirecting.current = false;
       setStatus(`Reauthentication could not be started: ${message(error)}`);
     }
+  };
+
+  const openProducts = () => {
+    setView('products');
+    if (!manager) return;
+    const generation = catalogGenerationRef.current;
+    void accessTokenFor(manager).then(token => token ? api.products(token) : null).then(result => {
+      if (!result || generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) return;
+      setManagedProducts(result);
+    }).catch(error => {
+      if (generation === catalogGenerationRef.current) setProductError(message(error));
+    });
   };
 
   useEffect(() => {
@@ -719,7 +742,7 @@ export default function App() {
         <a className="text-xl font-bold tracking-tight" href="#checkout" onClick={event => { event.preventDefault(); setView('checkout'); }}>Sell Guy<span className="text-primary">.</span></a>
         <nav aria-label="Main navigation" className="flex items-center gap-1">
           <Button variant={view === 'checkout' ? 'secondary' : 'ghost'} className="h-11 touch-manipulation" onClick={() => setView('checkout')}><ShoppingBasket size={17}/> Checkout</Button>
-          <Button variant={view === 'products' ? 'secondary' : 'ghost'} className="h-11 touch-manipulation" onClick={() => { setView('products'); if (manager) void accessTokenFor(manager).then(token => token ? api.products(token).then(setManagedProducts) : undefined).catch(error => setProductError(message(error))); }}><Settings size={17}/> Products</Button>
+          <Button variant={view === 'products' ? 'secondary' : 'ghost'} className="h-11 touch-manipulation" onClick={openProducts}><Settings size={17}/> Products</Button>
           <Button variant={view === 'ledger' ? 'secondary' : 'ghost'} className="h-11 touch-manipulation" onClick={() => setView('ledger')}><ArrowLeftRight size={17}/> Drawer</Button>
         </nav>
         <div className="flex items-center gap-3 text-sm text-muted-foreground">
