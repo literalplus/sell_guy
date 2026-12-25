@@ -23,6 +23,8 @@ Each `CartLine` has:
 
 Catalog and custom lines are chargeable. Donation lines are not chargeable. Keep distinct custom entries at different prices as separate lines. Products also store a supported Tailwind palette color name (shade 300 is used by the checkout tile; default `olive`) alongside their catalog order. Derive:
 
+When a catalog product's price changes during an active cart, additions at the new price use a separate line; earlier line snapshots and their drawer effects remain unchanged.
+
 - `chargeable_total_cents`: sum of product and custom line totals.
 - `donation_total_cents`: sum of donation line totals.
 - `cash_amount_due_cents = chargeable_total_cents + donation_total_cents`.

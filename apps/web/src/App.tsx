@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from './components/ui/card';
 import { Dialog } from './components/ui/dialog';
 import { Input } from './components/ui/input';
 import { changeDue, formatMoney, parseCurrencyToCents, todayTakings, totals } from './money';
-import { changeLineQuantity, discardActiveCart, loadState, queueActiveCart, recordDrawerChange, updateState } from './store';
+import { addProductToCart, changeLineQuantity, discardActiveCart, donateChange, loadState, queueActiveCart, recordDrawerChange, updateState } from './store';
 import type { CartLine, PersistedState, Product, ProductColor, RuntimeConfig } from './types';
 
 type View = 'checkout' | 'products' | 'ledger';
@@ -65,12 +65,15 @@ export default function App() {
   const holdTimerRef = useRef<number | null>(null);
   const holdOriginRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
   const suppressProductClickRef = useRef(false);
+  const reorderMovedRef = useRef(false);
   const [view, setView] = useState<View>('checkout');
   const [dialogMode, setDialogMode] = useState<DialogMode>(null);
   const [dialogAmount, setDialogAmount] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [saleDetailsOpen, setSaleDetailsOpen] = useState(false);
   const [received, setReceived] = useState('');
+  const [donatingChange, setDonatingChange] = useState(false);
+  const donatingChangeRef = useRef(false);
   const [cashDenominationsOpen, setCashDenominationsOpen] = useState(false);
   const receivedInputRef = useRef<HTMLInputElement>(null);
   const [cartUndoStack, setCartUndoStack] = useState<CartUndo[]>([]);
@@ -234,6 +237,7 @@ export default function App() {
     const [moving] = ordered.splice(from, 1);
     ordered.splice(to, 0, moving);
     const next = ordered.map((product, position) => ({ ...product, position }));
+    reorderMovedRef.current = true;
     productsRef.current = next;
     setProducts(next);
     setManagedProducts(next);
@@ -284,16 +288,22 @@ export default function App() {
   };
 
   const startProductHold = (event: React.PointerEvent<HTMLButtonElement>, product: Product) => {
-    if (!manager || !online || productOrderSavingRef.current || event.button !== 0 || reorderProductIdRef.current !== null) return;
+    if (!manager || !online || productOrderSavingRef.current || event.button !== 0) return;
+    if (reorderProductIdRef.current !== null) {
+      holdOriginRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+      reorderMovedRef.current = false;
+      return;
+    }
     if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
     holdOriginRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
       reorderOriginalRef.current = structuredClone(productsRef.current);
       reorderProductIdRef.current = product.id;
+      reorderMovedRef.current = false;
       setReorderProductId(product.id);
       suppressProductClickRef.current = true;
-      setStatus(`Reordering ${product.name}: drag over another product, then release`);
+      setStatus(`Reordering ${product.name}: drag or tap another product, then release`);
     }, 7000);
   };
 
@@ -318,6 +328,7 @@ export default function App() {
   useEffect(() => {
     const onPointerMove = (event: PointerEvent) => {
       const origin = holdOriginRef.current;
+      if (!origin || origin.pointerId !== event.pointerId) return;
       if (origin && origin.pointerId === event.pointerId && holdTimerRef.current !== null) {
         if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 14) {
           window.clearTimeout(holdTimerRef.current);
@@ -331,9 +342,14 @@ export default function App() {
       const targetId = Number(target?.dataset.productId);
       if (Number.isInteger(targetId) && targetId > 0) moveProductInOrder(sourceId, targetId);
     };
-    const onPointerUp = () => {
+    const onPointerUp = (event: PointerEvent) => {
+      if (!holdOriginRef.current || holdOriginRef.current.pointerId !== event.pointerId) return;
       if (reorderProductIdRef.current !== null) {
-        void persistProductOrder();
+        holdOriginRef.current = null;
+        if (reorderMovedRef.current) {
+          suppressProductClickRef.current = true;
+          void persistProductOrder();
+        }
         window.setTimeout(() => { suppressProductClickRef.current = false; }, 0);
       }
       else {
@@ -342,9 +358,13 @@ export default function App() {
         holdOriginRef.current = null;
       }
     };
-    const onPointerCancel = () => {
-      if (reorderProductIdRef.current !== null) cancelProductOrder();
-      else onPointerUp();
+    const onPointerCancel = (event: PointerEvent) => {
+      if (!holdOriginRef.current || holdOriginRef.current.pointerId !== event.pointerId) return;
+      if (reorderProductIdRef.current !== null) {
+        holdOriginRef.current = null;
+        suppressProductClickRef.current = false;
+        setStatus('Reorder active: touch and drag the product again, or tap its destination.');
+      } else onPointerUp(event);
     };
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
@@ -360,12 +380,7 @@ export default function App() {
     if (!state) return;
     try {
       await commitCartEdit(current => {
-        const cartUuid = current.active_cart.cart_uuid;
-        const existing = current.active_cart.lines.find(line => line.kind === 'product' && line.product_id === product.id);
-        const lines = existing
-          ? current.active_cart.lines.map(line => line.id === existing.id ? changeLineQuantity(line, line.quantity + 1) : line)
-          : [...current.active_cart.lines, { id: newId(), kind: 'product' as const, product_id: product.id, description: product.name, unit_amount_cents: product.price_cents, quantity: 1, line_total_cents: product.price_cents }];
-        return { ...addLedgerDelta(current, product.price_cents, 'sale', cartUuid), active_cart: { ...current.active_cart, lines } };
+        return addProductToCart(current, product, identityEmail);
       });
       setStatus(`${product.name} added`);
     } catch (error) { setStatus(`Cart change was not saved: ${message(error)}`); }
@@ -551,6 +566,11 @@ export default function App() {
       const product = productDraft ? await api.updateProduct(token, productDraft.id, input) : await api.createProduct(token, input);
       const next = [...managedProducts.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id);
       setManagedProducts(next);
+      if (!productDraft) {
+        const checkout = [...productsRef.current.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id);
+        productsRef.current = checkout;
+        setProducts(checkout);
+      }
       setProductDraft(null); setProductForm({ ...initialProductForm, position: String(managedProducts.length + 1) }); setProductError(''); setStatus('Product saved');
     } catch (error) { setProductError(message(error)); }
   };
@@ -627,12 +647,19 @@ export default function App() {
         <section className="space-y-4">
           {products.filter(product => product.enabled).length === 0 && <Card><CardContent className="p-6 text-sm text-muted-foreground">No products are configured yet. Add them in Products.</CardContent></Card>}
           <div className="relative">
-            <p className="mb-2 text-xs text-muted-foreground">{reorderProductId !== null ? 'Drag over another product to reorder; release to save.' : 'When online, hold a product for 7 seconds to reorder.'}</p>
+            <div className="mb-2 flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">{reorderProductId !== null ? 'Drag over another product or tap its destination; release to save.' : 'When online, hold a product for 7 seconds to reorder.'}</p>{reorderProductId !== null && <Button size="sm" variant="outline" onClick={cancelProductOrder}>Cancel reorder</Button>}</div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-3">
               {products.filter(product => product.enabled).map((product, index) => <button key={product.id} data-product-id={product.id} onPointerDown={event => startProductHold(event, product)} onContextMenu={event => event.preventDefault()} onClick={() => {
                 if (suppressProductClickRef.current) { suppressProductClickRef.current = false; return; }
+                if (reorderProductIdRef.current !== null) {
+                  if (product.id !== reorderProductIdRef.current) {
+                    moveProductInOrder(reorderProductIdRef.current, product.id);
+                    void persistProductOrder();
+                  }
+                  return;
+                }
                 void addProduct(product);
-              }} style={{ backgroundColor: `var(--color-${product.color ?? 'olive'}-300)` }} className={`product-tile group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border p-3 text-left text-slate-950 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4 ${reorderProductId === product.id ? 'ring-4 ring-primary' : ''} ${reorderProductId !== null ? 'cursor-grab' : ''}`}>
+              }} style={{ backgroundColor: `var(--color-${product.color ?? 'olive'}-300)` }} className={`product-tile group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border p-3 text-left text-slate-950 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md active:translate-y-0 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4 ${reorderProductId === product.id ? 'ring-4 ring-primary' : ''} ${reorderProductId !== null ? 'product-tile-reordering cursor-grab' : ''}`}>
                 <span className="font-semibold leading-snug">{product.display_name ?? product.name}</span><span className="mt-3 flex items-center justify-between"><span className="text-lg font-bold">{formatMoney(product.price_cents)}</span><kbd className="keyboard-shortcut rounded bg-white/60 px-1.5 py-0.5 text-xs text-slate-700">{['Q','W','E','A','S','D','Y','X','C','R','F','V'][index] ?? ''}</kbd></span>
               </button>)}
               <button onClick={() => openAmountDialog('custom')} className="group flex min-h-28 touch-manipulation flex-col justify-between rounded-xl border bg-muted/70 p-3 text-left text-muted-foreground shadow-sm transition hover:-translate-y-0.5 hover:border-muted-foreground/30 hover:bg-muted hover:shadow-md active:translate-y-0 active:scale-[0.98] active:border-muted-foreground/50 active:bg-muted active:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4">
@@ -675,13 +702,17 @@ export default function App() {
                 <div className="flex items-center justify-between border-t pt-2"><div className="flex items-center gap-1"><span className="font-semibold">Cash amount due</span><Button type="button" aria-label="Show chargeable total and donations" title="Show chargeable total and donations" size="icon" variant="ghost" className="h-9 w-9 touch-manipulation text-muted-foreground" onClick={() => setSaleDetailsOpen(true)}><Info size={17}/></Button></div><span className="text-4xl font-bold tabular-nums">{formatMoney(sums.due)}</span></div>
                 <div className="grid gap-2 pt-2 sm:grid-cols-[1fr_auto] sm:items-center sm:gap-3"><div className="flex min-w-0 items-center justify-start gap-2"><label htmlFor="received" className="text-sm text-muted-foreground">Amount received <kbd className="keyboard-shortcut ml-1 rounded bg-muted px-1.5 py-0.5 text-xs">F2</kbd></label><Button type="button" size="icon" variant={cashDenominationsOpen ? 'secondary' : 'outline'} aria-label={cashDenominationsOpen ? 'Close quick cash input' : 'Open quick cash input'} aria-pressed={cashDenominationsOpen} title={cashDenominationsOpen ? 'Close quick cash input' : 'Open quick cash input'} data-cash-toggle className="h-12 w-12 shrink-0 touch-manipulation" onClick={() => setCashDenominationsOpen(open => !open)}><Banknote size={20}/></Button></div><div className="relative w-full sm:w-36"><Input ref={receivedInputRef} id="received" inputMode="decimal" placeholder="0,00" aria-keyshortcuts="F2" className="h-11 w-full pl-10 text-right tabular-nums" value={received} onFocus={() => setCashDenominationsOpen(true)} onBlur={event => { if (!(event.relatedTarget instanceof HTMLElement && event.relatedTarget.closest('[data-cash-denominations], [data-cash-toggle]'))) setCashDenominationsOpen(false); }} onChange={event => setReceived(event.target.value)}/>{received !== '' && <button type="button" aria-label="Clear amount received" title="Clear amount received" onPointerDown={event => event.preventDefault()} onClick={() => { setReceived(''); receivedInputRef.current?.focus(); }} className="absolute left-1 top-1/2 grid h-8 w-8 -translate-y-1/2 touch-manipulation place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X size={15}/></button>}</div></div>
                 {received !== '' && <div aria-live="polite" className={`flex justify-between rounded-md p-2 text-sm font-semibold ${receivedCents === null || (change ?? 0) < 0 ? 'bg-destructive/10 text-destructive' : 'bg-emerald-100 text-emerald-900'}`}><span>{receivedCents === null ? 'Enter a valid amount' : change! < 0 ? 'Insufficient amount' : 'Change due'}</span><span>{receivedCents !== null && formatMoney(change!)}</span></div>}
-                {receivedCents !== null && change !== null && change > 0 && <Button type="button" variant="outline" className="h-12 w-full touch-manipulation border-emerald-700/40 bg-emerald-50 text-emerald-950 hover:bg-emerald-100" onClick={async () => {
+                {receivedCents !== null && change !== null && change > 0 && <Button type="button" variant="outline" disabled={donatingChange} className="h-12 w-full touch-manipulation border-emerald-700/40 bg-emerald-50 text-emerald-950 hover:bg-emerald-100" onClick={async () => {
+                  if (donatingChangeRef.current) return;
+                  donatingChangeRef.current = true;
+                  setDonatingChange(true);
                   try {
-                    await addDonation(change);
-                    setReceived('');
+                    await commitCartEdit(current => donateChange(current, state.active_cart.cart_uuid, receivedCents, sums.due, identityEmail));
+                    setReceived(current => current === received ? '' : current);
                     setCashDenominationsOpen(false);
                     setStatus(`${formatMoney(change)} change added as a donation`);
                   } catch (error) { setStatus(`Donation was not saved: ${message(error)}`); }
+                  finally { donatingChangeRef.current = false; setDonatingChange(false); }
                 }}>Passt scho — {formatMoney(change)} als Spende</Button>}
                 <div className="grid grid-cols-2 gap-2 pt-2"><Button className="h-12 touch-manipulation" variant="outline" onClick={() => void discardCart()} disabled={state.active_cart.lines.length === 0}>Verwerfen</Button><Button className="h-12 touch-manipulation" onClick={() => void saveSale()} disabled={state.active_cart.lines.length === 0}><ArrowDownToLine size={17}/> Speichern</Button></div>
                 <div className="flex min-h-5 items-center justify-between gap-3 text-xs text-muted-foreground"><p className="min-w-0" aria-live="polite">{status}</p><span className="shrink-0">Sale ID <span className="font-mono">{state.active_cart.cart_uuid.slice(0, 8)}</span></span></div>
@@ -693,7 +724,7 @@ export default function App() {
       </div>}
 
       {view === 'products' && <section className="mx-auto max-w-5xl space-y-5">
-        <div><p className="text-sm font-medium text-primary">CONFIGURATION</p><h1 className="mt-1 text-2xl font-bold">Products</h1><p className="mt-1 text-muted-foreground">Catalog changes are stored centrally and apply after the next checkout reload.</p></div>
+        <div><p className="text-sm font-medium text-primary">CONFIGURATION</p><h1 className="mt-1 text-2xl font-bold">Products</h1><p className="mt-1 text-muted-foreground">New products appear in checkout immediately. Reload checkout to pick up other catalog edits.</p></div>
         <Card><CardHeader><CardTitle>{productDraft ? `Edit ${productDraft.name}` : 'Add product'}</CardTitle></CardHeader><CardContent><form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" onSubmit={saveProduct}>
           <label className="space-y-1 text-sm">Name<Input required value={productForm.name} onChange={event => setProductForm({ ...productForm, name: event.target.value })}/></label>
           <label className="space-y-1 text-sm">Display label (optional)<Input value={productForm.display_name} onChange={event => setProductForm({ ...productForm, display_name: event.target.value })}/></label>

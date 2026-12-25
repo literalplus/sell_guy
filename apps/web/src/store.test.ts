@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { createInitialState, discardActiveCart, loadState, queueActiveCart, recordDrawerChange, updateState } from './store';
+import { addProductToCart, createInitialState, discardActiveCart, donateChange, loadState, queueActiveCart, recordDrawerChange, updateState } from './store';
+import type { Product } from './types';
 
 beforeEach(() => {
   vi.stubGlobal('crypto', { ...crypto, randomUUID: () => `${Math.random()}` });
@@ -48,5 +49,35 @@ describe('browser persistence and drawer reversals', () => {
     expect(queued.pending[0].snapshot.cash_amount_due_cents).toBe(200);
     expect(queued.active_cart.cart_uuid).not.toBe(cartUuid);
     expect(queued.active_cart.lines).toHaveLength(0);
+  });
+
+  it('keeps price snapshots and drawer deltas consistent when a product price changes', () => {
+    const product: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true };
+    let state = addProductToCart(createInitialState(), product, null);
+    state = addProductToCart(state, { ...product, price_cents: 700 }, null);
+    state = addProductToCart(state, { ...product, price_cents: 700 }, null);
+    expect(state.active_cart.lines.map(line => [line.unit_amount_cents, line.quantity])).toEqual([[500, 1], [700, 2]]);
+    expect(state.cash_balance_cents).toBe(1900);
+    expect(discardActiveCart(state, null).cash_balance_cents).toBe(0);
+  });
+
+  it('prevents duplicate change donations in concurrent transactions', async () => {
+    const product: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true };
+    const initial = await updateState(() => addProductToCart(createInitialState(), product, null));
+    const cartUuid = initial.active_cart.cart_uuid;
+    const attempts = await Promise.allSettled([
+      updateState(current => donateChange(current, cartUuid, 1000, 500, null)),
+      updateState(current => donateChange(current, cartUuid, 1000, 500, null)),
+    ]);
+    expect(attempts.map(result => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const recovered = await loadState();
+    expect(recovered.cash_balance_cents).toBe(1000);
+    expect(recovered.active_cart.lines.filter(line => line.kind === 'donation')).toHaveLength(1);
+    expect(discardActiveCart(recovered, null).cash_balance_cents).toBe(0);
+  });
+
+  it('rejects a stale change donation if the cart has been replaced', () => {
+    const state = createInitialState();
+    expect(() => donateChange(state, 'old-cart', 1000, 0, null)).toThrow(/sale changed/i);
   });
 });

@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@source inline("bg-{red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,indigo,violet,purple,fuchsia,pink,rose,olive}-300");
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
@@ -53,7 +55,8 @@ body { margin: 0; background: hsl(var(--background)); color: hsl(var(--foregroun
   .keyboard-shortcut { display: none; }
 }
 
-.product-tile { touch-action: none; user-select: none; -webkit-touch-callout: none; }
+.product-tile { user-select: none; -webkit-touch-callout: none; }
+.product-tile-reordering { touch-action: none; }
 
 .cash-coin {
   display: grid;

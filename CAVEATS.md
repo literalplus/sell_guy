@@ -56,8 +56,10 @@ deploying, or extending the current rewrite. The product decisions in
   silent refresh first. If it fails, the operator can explicitly confirm a full
   sign-in; unsaved cart state remains in browser storage during that redirect.
 - **Offline operation requires the already-loaded page.** Catalog edits require
-  a server connection; the catalog is not live-updated after checkout has
-  loaded. Offline refresh/PWA caching are intentionally absent.
+  a server connection; the catalog is not continuously synchronized. It is
+  fetched on page load, reconnection and session refresh, and locally created
+  products become available immediately. Offline refresh/PWA caching are
+  intentionally absent.
 - **Invoice attribution requires an email claim.** Uploads with a valid token
   but missing/blank `email` are rejected and remain queued. `email_verified` is
   deliberately not required; the upload token's email is the server-side
