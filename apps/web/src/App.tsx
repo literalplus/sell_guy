@@ -58,6 +58,8 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const productsRef = useRef<Product[]>([]);
   const catalogGenerationRef = useRef(0);
+  const catalogRefreshPendingRef = useRef(false);
+  const [catalogRefreshSequence, setCatalogRefreshSequence] = useState(0);
   const [managedProducts, setManagedProducts] = useState<Product[]>([]);
   const [reorderProductId, setReorderProductId] = useState<number | null>(null);
   const reorderProductIdRef = useRef<number | null>(null);
@@ -99,6 +101,17 @@ export default function App() {
   const addReceivedDenomination = (cents: number) => {
     const total = (parseCurrencyToCents(received, true) ?? 0) + cents;
     if (Number.isSafeInteger(total)) setReceived(`${Math.floor(total / 100)},${String(total % 100).padStart(2, '0')}`);
+  };
+
+  const flushDeferredCatalogRefresh = () => {
+    if (!catalogRefreshPendingRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) return;
+    catalogRefreshPendingRef.current = false;
+    setCatalogRefreshSequence(sequence => sequence + 1);
+  };
+
+  const deferCatalogRefresh = () => {
+    catalogRefreshPendingRef.current = true;
+    flushDeferredCatalogRefresh();
   };
 
   useEffect(() => {
@@ -181,21 +194,37 @@ export default function App() {
 
   useEffect(() => {
     if (!manager || !user?.access_token) return;
+    if (reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+      catalogRefreshPendingRef.current = true;
+      return;
+    }
     let active = true;
     const generation = catalogGenerationRef.current;
     accessTokenFor(manager).then(token => {
-      if (active && token) return api.products(token).then(result => {
-        if (!active || generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) return;
+      if (!active) return;
+      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+        deferCatalogRefresh();
+        return;
+      }
+      if (token) return api.products(token).then(result => {
+        if (!active) return;
+        if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+          deferCatalogRefresh();
+          return;
+        }
         const ordered = [...result].sort((a, b) => a.position - b.position || a.id - b.id);
         productsRef.current = ordered;
         setProducts(ordered);
         setManagedProducts(ordered);
       });
     }).catch(error => {
-      if (active && generation === catalogGenerationRef.current && online) setStatus(`Catalog could not be loaded: ${message(error)}`);
+      if (!active) return;
+      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+        deferCatalogRefresh();
+      } else if (online) setStatus(`Catalog could not be loaded: ${message(error)}`);
     });
     return () => { active = false; };
-  }, [manager, user?.access_token, online]);
+  }, [manager, user?.access_token, online, catalogRefreshSequence]);
 
   useEffect(() => {
     if (!state || !user?.profile.email || state.email === user.profile.email) return;
@@ -272,10 +301,14 @@ export default function App() {
     if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
     holdTimerRef.current = null;
     reorderOriginalRef.current = null;
-    if (!before) return;
+    if (!before) {
+      flushDeferredCatalogRefresh();
+      return;
+    }
     if (before.length === ordered.length && before.every((product, index) => ordered[index]?.id === product.id)) {
       restoreProductPositions(before);
       catalogGenerationRef.current += 1;
+      flushDeferredCatalogRefresh();
       return;
     }
     productOrderSavingRef.current = true;
@@ -297,6 +330,7 @@ export default function App() {
     } finally {
       catalogGenerationRef.current += 1;
       productOrderSavingRef.current = false;
+      flushDeferredCatalogRefresh();
     }
   };
 
@@ -312,6 +346,7 @@ export default function App() {
       restoreProductPositions(original);
       catalogGenerationRef.current += 1;
     }
+    flushDeferredCatalogRefresh();
   };
 
   const startProductHold = (product: Product, x: number, y: number, pointerId: number, kind: 'touch' | 'pointer') => {
@@ -356,12 +391,28 @@ export default function App() {
   const openProducts = () => {
     setView('products');
     if (!manager) return;
+    if (reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+      catalogRefreshPendingRef.current = true;
+      return;
+    }
     const generation = catalogGenerationRef.current;
-    void accessTokenFor(manager).then(token => token ? api.products(token) : null).then(result => {
-      if (!result || generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) return;
+    void accessTokenFor(manager).then(token => {
+      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+        deferCatalogRefresh();
+        return null;
+      }
+      return token ? api.products(token) : null;
+    }).then(result => {
+      if (!result) return;
+      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+        deferCatalogRefresh();
+        return;
+      }
       setManagedProducts(result);
     }).catch(error => {
-      if (generation === catalogGenerationRef.current) setProductError(message(error));
+      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+        deferCatalogRefresh();
+      } else setProductError(message(error));
     });
   };
 

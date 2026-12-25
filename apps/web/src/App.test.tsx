@@ -41,7 +41,7 @@ vi.mock('./auth', () => ({
 const drink: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true };
 
 beforeEach(async () => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   mocks.api.runtimeConfig.mockResolvedValue({});
   mocks.api.products.mockResolvedValue([drink]);
   mocks.api.reorderProducts.mockResolvedValue(undefined);
@@ -300,13 +300,14 @@ it('uses original positions for a product edit after a no-op drag', async () => 
   await waitFor(() => expect(mocks.api.updateProduct).toHaveBeenCalledWith('token', 1, expect.objectContaining({ position: 7 }), 7));
 });
 
-it.each([false, true])('ignores a stale session-refresh catalog response (response after save: %s)', async responseAfterSave => {
+it.each([false, true])('retries a stale session-refresh catalog response (response after save: %s)', async responseAfterSave => {
   const originalDrink: Product = { ...drink, position: 7 };
   const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
   const original = [originalDrink, tea];
+  const latest = [{ ...tea, position: 0 }, { ...originalDrink, position: 1, price_cents: 700 }];
   let finishFetch!: (products: Product[]) => void;
   let finishSave!: () => void;
-  mocks.api.products.mockResolvedValueOnce(original).mockImplementationOnce(() => new Promise<Product[]>(resolve => { finishFetch = resolve; }));
+  mocks.api.products.mockResolvedValue(latest).mockResolvedValueOnce(original).mockImplementationOnce(() => new Promise<Product[]>(resolve => { finishFetch = resolve; }));
   mocks.api.reorderProducts.mockImplementationOnce(() => new Promise<void>(resolve => { finishSave = resolve; }));
   mocks.refreshSession.mockResolvedValue({ access_token: 'fresh-token', profile: { email: 'operator@example.test' } });
   render(<App />);
@@ -314,6 +315,9 @@ it.each([false, true])('ignores a stale session-refresh catalog response (respon
   const destination = screen.getByRole('button', { name: /Tea/ });
 
   vi.useFakeTimers();
+  fireEvent.click(screen.getByRole('button', { name: /Refresh session/ }));
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.api.products).toHaveBeenCalledTimes(2);
   fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
   act(() => vi.advanceTimersByTime(7000));
   fireEvent.pointerUp(source, { pointerId: 1 });
@@ -324,15 +328,15 @@ it.each([false, true])('ignores a stale session-refresh catalog response (respon
   fireEvent.click(destination, { detail: 1 });
   await act(async () => { await Promise.resolve(); });
   expect(mocks.api.reorderProducts).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole('button', { name: /Refresh session/ }));
-  await act(async () => { await Promise.resolve(); });
-  expect(mocks.api.products).toHaveBeenCalledTimes(2);
 
   if (!responseAfterSave) await act(async () => { finishFetch(original); await Promise.resolve(); });
   expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['2', '1']);
   await act(async () => { finishSave(); await Promise.resolve(); });
   if (responseAfterSave) await act(async () => { finishFetch(original); await Promise.resolve(); });
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.api.products).toHaveBeenCalledTimes(3);
   expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['2', '1']);
+  expect(source.textContent).toContain('7,00');
 
   fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
   act(() => vi.advanceTimersByTime(7000));
@@ -348,12 +352,12 @@ it.each([false, true])('ignores a stale session-refresh catalog response (respon
   ]));
 });
 
-it('ignores a catalog response that arrives during an active drag', async () => {
+it('retries a catalog response that arrives during an active drag', async () => {
   const originalDrink: Product = { ...drink, position: 7 };
   const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
   const original = [originalDrink, tea];
   let finishFetch!: (products: Product[]) => void;
-  mocks.api.products.mockResolvedValueOnce(original).mockImplementationOnce(() => new Promise<Product[]>(resolve => { finishFetch = resolve; }));
+  mocks.api.products.mockResolvedValue([{ ...tea, position: 0 }, { ...originalDrink, position: 1, price_cents: 700 }]).mockResolvedValueOnce(original).mockImplementationOnce(() => new Promise<Product[]>(resolve => { finishFetch = resolve; }));
   mocks.refreshSession.mockResolvedValue({ access_token: 'fresh-token', profile: { email: 'operator@example.test' } });
   render(<App />);
   const source = await screen.findByRole('button', { name: /Drink/ });
@@ -374,6 +378,121 @@ it('ignores a catalog response that arrives during an active drag', async () => 
   await waitFor(() => expect(mocks.api.reorderProducts).toHaveBeenCalledWith('token', [2, 1], [
     { id: 1, position: 7 }, { id: 2, position: 20 },
   ]));
+  await waitFor(() => expect(document.querySelector('[data-product-id="1"]')?.textContent).toContain('7,00'));
+  expect(mocks.api.products).toHaveBeenCalledTimes(3);
+});
+
+it.each(['saved', 'cancelled', 'unchanged', 'failed'] as const)('refreshes the catalog after a %s reorder', async outcome => {
+  const originalDrink: Product = { ...drink, position: 7 };
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
+  const original = [originalDrink, tea];
+  const latest = outcome === 'saved'
+    ? [{ ...tea, position: 0 }, { ...originalDrink, position: 1, price_cents: 700 }]
+    : [{ ...originalDrink, price_cents: 700 }, tea];
+  mocks.api.products.mockResolvedValue(latest).mockResolvedValueOnce(original);
+  mocks.refreshSession.mockResolvedValue({ access_token: 'fresh-token', profile: { email: 'operator@example.test' } });
+  if (outcome === 'failed') mocks.api.reorderProducts.mockRejectedValueOnce(new mocks.ApiError(409, 'product order changed elsewhere'));
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  if (outcome === 'saved') {
+    fireEvent.click(source);
+    await waitFor(async () => expect((await loadState()).active_cart.lines).toHaveLength(1));
+  }
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn().mockReturnValue(destination) });
+
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.click(screen.getByRole('button', { name: /Refresh session/ }));
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.api.products).toHaveBeenCalledTimes(1);
+  if (outcome === 'cancelled') {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel reorder' }));
+  } else if (outcome === 'unchanged') {
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 20, clientY: 10 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(source, { pointerId: 1 });
+    fireEvent.click(source, { detail: 1 });
+  } else {
+    fireEvent.pointerUp(source, { pointerId: 1 });
+    fireEvent.click(source, { detail: 1 });
+    act(() => vi.advanceTimersByTime(0));
+    fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(destination, { pointerId: 1 });
+    fireEvent.click(destination, { detail: 1 });
+  }
+  vi.useRealTimers();
+  await waitFor(() => expect(document.querySelector('[data-product-id="1"]')?.textContent).toContain('7,00'));
+  expect(mocks.api.products).toHaveBeenCalledTimes(2);
+  expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(
+    outcome === 'saved' ? ['2', '1'] : ['1', '2'],
+  );
+  if (outcome === 'saved') {
+    fireEvent.click(document.querySelector('[data-product-id="1"]')!);
+    await waitFor(async () => expect((await loadState()).active_cart.lines.map(line => line.unit_amount_cents)).toEqual([500, 700]));
+    expect((await loadState()).cash_balance_cents).toBe(1200);
+  }
+});
+
+it('defers a refresh again if another reorder starts before the first retry finishes', async () => {
+  const originalDrink: Product = { ...drink, position: 7 };
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 20 };
+  const firstOrder = [{ ...tea, position: 0 }, { ...originalDrink, position: 1, price_cents: 600 }];
+  const finalOrder = [{ ...originalDrink, position: 0, price_cents: 700 }, { ...tea, position: 1 }];
+  let finishFirstRetry!: (products: Product[]) => void;
+  mocks.api.products.mockResolvedValue(finalOrder)
+    .mockResolvedValueOnce([originalDrink, tea])
+    .mockImplementationOnce(() => new Promise<Product[]>(resolve => { finishFirstRetry = resolve; }));
+  mocks.refreshSession.mockResolvedValue({ access_token: 'fresh-token', profile: { email: 'operator@example.test' } });
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  const destination = screen.getByRole('button', { name: /Tea/ });
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.click(screen.getByRole('button', { name: /Refresh session/ }));
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination, { detail: 1 });
+  await act(async () => { await Promise.resolve(); });
+  expect(mocks.api.products).toHaveBeenCalledTimes(2);
+
+  fireEvent.pointerDown(destination, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  await act(async () => { finishFirstRetry(firstOrder); await Promise.resolve(); });
+  expect(mocks.api.products).toHaveBeenCalledTimes(2);
+  fireEvent.pointerUp(destination, { pointerId: 1 });
+  fireEvent.click(destination, { detail: 1 });
+  act(() => vi.advanceTimersByTime(0));
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  fireEvent.pointerUp(source, { pointerId: 1 });
+  fireEvent.click(source, { detail: 1 });
+  vi.useRealTimers();
+  await waitFor(() => expect(document.querySelector('[data-product-id="1"]')?.textContent).toContain('7,00'));
+  expect(mocks.api.products).toHaveBeenCalledTimes(3);
+  expect(Array.from(document.querySelectorAll('[data-product-id]')).map(element => element.getAttribute('data-product-id'))).toEqual(['1', '2']);
+});
+
+it('reports a failed deferred refresh without retrying indefinitely', async () => {
+  const tea: Product = { ...drink, id: 2, name: 'Tea', position: 1 };
+  mocks.api.products.mockResolvedValueOnce([drink, tea]).mockRejectedValue(new Error('network unavailable'));
+  mocks.refreshSession.mockResolvedValue({ access_token: 'fresh-token', profile: { email: 'operator@example.test' } });
+  render(<App />);
+  const source = await screen.findByRole('button', { name: /Drink/ });
+  vi.useFakeTimers();
+  fireEvent.pointerDown(source, { button: 0, pointerId: 1 });
+  act(() => vi.advanceTimersByTime(7000));
+  fireEvent.click(screen.getByRole('button', { name: /Refresh session/ }));
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel reorder' }));
+  vi.useRealTimers();
+  await screen.findByText(/Catalog could not be loaded: network unavailable/);
+  expect(mocks.api.products).toHaveBeenCalledTimes(2);
 });
 
 it('restores the checkout order and reports a concurrent catalog change', async () => {
