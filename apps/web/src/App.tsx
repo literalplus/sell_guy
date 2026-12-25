@@ -58,9 +58,13 @@ export default function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const productsRef = useRef<Product[]>([]);
   const catalogGenerationRef = useRef(0);
+  const catalogReadSequenceRef = useRef(0);
   const catalogRefreshPendingRef = useRef(false);
+  const suppressCheckoutRefreshGenerationRef = useRef(-1);
   const [catalogRefreshSequence, setCatalogRefreshSequence] = useState(0);
   const [managedProducts, setManagedProducts] = useState<Product[]>([]);
+  const catalogMutationInProgressRef = useRef(false);
+  const [savingProduct, setSavingProduct] = useState(false);
   const [reorderProductId, setReorderProductId] = useState<number | null>(null);
   const reorderProductIdRef = useRef<number | null>(null);
   const reorderOriginalRef = useRef<Product[] | null>(null);
@@ -104,7 +108,7 @@ export default function App() {
   };
 
   const flushDeferredCatalogRefresh = () => {
-    if (!catalogRefreshPendingRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) return;
+    if (!catalogRefreshPendingRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) return;
     catalogRefreshPendingRef.current = false;
     setCatalogRefreshSequence(sequence => sequence + 1);
   };
@@ -194,24 +198,35 @@ export default function App() {
 
   useEffect(() => {
     if (!manager || !user?.access_token) return;
-    if (reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+    if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
       catalogRefreshPendingRef.current = true;
       return;
     }
     let active = true;
     const generation = catalogGenerationRef.current;
+    const requestSequence = ++catalogReadSequenceRef.current;
     accessTokenFor(manager).then(token => {
       if (!active) return;
-      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+      if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
         deferCatalogRefresh();
         return;
       }
+      if (generation !== catalogGenerationRef.current) {
+        if (suppressCheckoutRefreshGenerationRef.current !== catalogGenerationRef.current) deferCatalogRefresh();
+        return;
+      }
+      if (requestSequence !== catalogReadSequenceRef.current) return;
       if (token) return api.products(token).then(result => {
         if (!active) return;
-        if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+        if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
           deferCatalogRefresh();
           return;
         }
+        if (generation !== catalogGenerationRef.current) {
+          if (suppressCheckoutRefreshGenerationRef.current !== catalogGenerationRef.current) deferCatalogRefresh();
+          return;
+        }
+        if (requestSequence !== catalogReadSequenceRef.current) return;
         const ordered = [...result].sort((a, b) => a.position - b.position || a.id - b.id);
         productsRef.current = ordered;
         setProducts(ordered);
@@ -219,9 +234,11 @@ export default function App() {
       });
     }).catch(error => {
       if (!active) return;
-      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+      if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
         deferCatalogRefresh();
-      } else if (online) setStatus(`Catalog could not be loaded: ${message(error)}`);
+      } else if (generation !== catalogGenerationRef.current) {
+        if (suppressCheckoutRefreshGenerationRef.current !== catalogGenerationRef.current) deferCatalogRefresh();
+      } else if (requestSequence === catalogReadSequenceRef.current && online) setStatus(`Catalog could not be loaded: ${message(error)}`);
     });
     return () => { active = false; };
   }, [manager, user?.access_token, online, catalogRefreshSequence]);
@@ -312,6 +329,8 @@ export default function App() {
       return;
     }
     productOrderSavingRef.current = true;
+    catalogMutationInProgressRef.current = true;
+    catalogReadSequenceRef.current += 1;
     try {
       if (!manager || !online) throw new Error('Reordering requires an online session');
       const token = await accessTokenFor(manager);
@@ -327,9 +346,12 @@ export default function App() {
     } catch (error) {
       restoreProductPositions(before);
       setStatus(`Product order was not saved: ${message(error)}`);
+      // The server may have committed the reorder even if its response was lost.
+      catalogRefreshPendingRef.current = true;
     } finally {
       catalogGenerationRef.current += 1;
       productOrderSavingRef.current = false;
+      catalogMutationInProgressRef.current = false;
       flushDeferredCatalogRefresh();
     }
   };
@@ -350,7 +372,7 @@ export default function App() {
   };
 
   const startProductHold = (product: Product, x: number, y: number, pointerId: number, kind: 'touch' | 'pointer') => {
-    if (!manager || !online || productOrderSavingRef.current || holdOriginRef.current) return;
+    if (!manager || !online || productOrderSavingRef.current || catalogMutationInProgressRef.current || holdOriginRef.current) return;
     if (reorderProductIdRef.current !== null) {
       holdOriginRef.current = { x, y, pointerId, kind, productId: product.id };
       reorderMovedRef.current = false;
@@ -391,28 +413,41 @@ export default function App() {
   const openProducts = () => {
     setView('products');
     if (!manager) return;
-    if (reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+    if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
       catalogRefreshPendingRef.current = true;
       return;
     }
     const generation = catalogGenerationRef.current;
+    const requestSequence = ++catalogReadSequenceRef.current;
     void accessTokenFor(manager).then(token => {
-      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+      if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
         deferCatalogRefresh();
         return null;
       }
+      if (generation !== catalogGenerationRef.current) {
+        if (suppressCheckoutRefreshGenerationRef.current !== catalogGenerationRef.current) deferCatalogRefresh();
+        return null;
+      }
+      if (requestSequence !== catalogReadSequenceRef.current) return null;
       return token ? api.products(token) : null;
     }).then(result => {
       if (!result) return;
-      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+      if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
         deferCatalogRefresh();
         return;
       }
-      setManagedProducts(result);
+      if (generation !== catalogGenerationRef.current) {
+        if (suppressCheckoutRefreshGenerationRef.current !== catalogGenerationRef.current) deferCatalogRefresh();
+        return;
+      }
+      if (requestSequence !== catalogReadSequenceRef.current) return;
+      setManagedProducts([...result].sort((a, b) => a.position - b.position || a.id - b.id));
     }).catch(error => {
-      if (generation !== catalogGenerationRef.current || reorderProductIdRef.current !== null || productOrderSavingRef.current) {
+      if (reorderProductIdRef.current !== null || productOrderSavingRef.current || catalogMutationInProgressRef.current) {
         deferCatalogRefresh();
-      } else setProductError(message(error));
+      } else if (generation !== catalogGenerationRef.current) {
+        if (suppressCheckoutRefreshGenerationRef.current !== catalogGenerationRef.current) deferCatalogRefresh();
+      } else if (requestSequence === catalogReadSequenceRef.current) setProductError(message(error));
     });
   };
 
@@ -715,28 +750,63 @@ export default function App() {
   const saveProduct = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!manager || !user) { setProductError('Sign in to edit products.'); return; }
+    if (catalogMutationInProgressRef.current || productOrderSavingRef.current || reorderProductIdRef.current !== null) {
+      setProductError('Another catalog change is still being saved. Try again in a moment.');
+      return;
+    }
     const cents = parseCurrencyToCents(productForm.price);
     const position = Number(productForm.position);
     if (!productForm.name.trim() || cents === null || !Number.isInteger(position) || position < 0) {
       setProductError('Enter a name, positive EUR price, and non-negative whole-number order.'); return;
     }
     const input = { name: productForm.name.trim(), display_name: productForm.display_name.trim() || null, price_cents: cents, position, color: productForm.color, enabled: productForm.enabled };
+    catalogMutationInProgressRef.current = true;
+    catalogReadSequenceRef.current += 1;
+    catalogGenerationRef.current += 1;
+    setSavingProduct(true);
+    let saved = false;
     try {
       const token = await accessTokenFor(manager);
       if (!token) { setProductError('Your session expired. Use Refresh session to renew it or sign in again to edit products.'); return; }
-      const product = productDraft ? await api.updateProduct(token, productDraft.id, input, productDraft.position) : await api.createProduct(token, input);
-      const next = [...managedProducts.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id);
-      setManagedProducts(next);
-      if (!productDraft || productsRef.current.some(item => item.id === product.id)) {
-        const checkout = productDraft
-          ? productsRef.current.map(item => item.id === product.id ? { ...item, position: product.position } : item)
-          : [...productsRef.current, product];
-        checkout.sort((a, b) => a.position - b.position || a.id - b.id);
+      const product = productDraft
+        ? await api.updateProduct(token, productDraft.id, input, productDraft.position, productDraft.revision)
+        : await api.createProduct(token, input);
+      saved = true;
+      setManagedProducts(current => [...current.filter(item => item.id !== product.id), product].sort((a, b) => a.position - b.position || a.id - b.id));
+      const currentCheckout = productsRef.current;
+      if (!productDraft) {
+        const checkout = [...currentCheckout.filter(item => item.id !== product.id), product]
+          .sort((a, b) => a.position - b.position || a.id - b.id);
         productsRef.current = checkout;
         setProducts(checkout);
+      } else {
+        const checkoutProduct = currentCheckout.find(item => item.id === product.id);
+        if (checkoutProduct) {
+          const checkout = currentCheckout.map(item => item.id === product.id
+            ? { ...item, position: product.position, revision: product.revision }
+            : item).sort((a, b) => a.position - b.position || a.id - b.id);
+          productsRef.current = checkout;
+          setProducts(checkout);
+        }
       }
-      setProductDraft(null); setProductForm({ ...initialProductForm, position: String(managedProducts.length + 1) }); setProductError(''); setStatus('Product saved');
-    } catch (error) { setProductError(message(error)); }
+      setProductDraft(null);
+      setProductForm({ ...initialProductForm, position: String(managedProducts.length + 1) });
+      setProductError('');
+      setStatus('Product saved');
+    } catch (error) {
+      setProductError(message(error));
+    } finally {
+      catalogMutationInProgressRef.current = false;
+      setSavingProduct(false);
+      // A failed request may have committed despite a lost response; reconcile
+      // rather than assuming it was rolled back. Successful responses are
+      // authoritative and are applied directly to both local catalog views.
+      if (saved) {
+        suppressCheckoutRefreshGenerationRef.current = catalogGenerationRef.current;
+        catalogRefreshPendingRef.current = false;
+      } else catalogRefreshPendingRef.current = true;
+      flushDeferredCatalogRefresh();
+    }
   };
 
   const editProduct = (product: Product) => {
@@ -896,7 +966,7 @@ export default function App() {
           <label className="space-y-1 text-sm">Order<Input type="number" min="0" step="1" value={productForm.position} onChange={event => setProductForm({ ...productForm, position: event.target.value })}/></label>
           <label className="space-y-1 text-sm">Tile color (300)<select value={productForm.color} onChange={event => setProductForm({ ...productForm, color: event.target.value as ProductColor })} className="h-10 w-full rounded-md border bg-background px-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{productColors.map(color => <option key={color} value={color}>{color}</option>)}</select><span aria-hidden="true" className="mt-1 block h-6 rounded border" style={{ backgroundColor: `var(--color-${productForm.color}-300)` }}/></label>
           <label className="flex items-center gap-2 pt-6 text-sm"><input type="checkbox" checked={productForm.enabled} onChange={event => setProductForm({ ...productForm, enabled: event.target.checked })}/> Active</label>
-          <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-5"><Button type="submit" disabled={!user || !online}>{productDraft ? 'Save changes' : 'Create product'}</Button>{productDraft && <Button type="button" variant="outline" onClick={() => { setProductDraft(null); setProductForm({ ...initialProductForm, position: String(managedProducts.length + 1) }); }}>Cancel</Button>}</div>
+          <div className="flex items-center gap-2 sm:col-span-2 lg:col-span-5"><Button type="submit" disabled={!user || !online || savingProduct}>{productDraft ? 'Save changes' : 'Create product'}</Button>{productDraft && <Button type="button" variant="outline" disabled={savingProduct} onClick={() => { setProductDraft(null); setProductForm({ ...initialProductForm, position: String(managedProducts.length + 1) }); }}>Cancel</Button>}</div>
           {productError && <p role="alert" className="text-sm text-destructive sm:col-span-2 lg:col-span-5">{productError}</p>}
         </form></CardContent></Card>
         <Card><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b bg-muted/50"><tr><th className="p-4">Product</th><th className="p-4">Price</th><th className="p-4">Order</th><th className="p-4">Status</th><th className="p-4"/></tr></thead><tbody>{managedProducts.map(product => <tr key={product.id} className="border-b last:border-0"><td className="p-4 font-medium">{product.name}{product.display_name && <span className="block text-xs text-muted-foreground">{product.display_name}</span>}</td><td className="p-4 tabular-nums">{formatMoney(product.price_cents)}</td><td className="p-4">{product.position}</td><td className="p-4"><span className={product.enabled ? 'text-emerald-700' : 'text-muted-foreground'}>{product.enabled ? 'Active' : 'Inactive'}</span></td><td className="p-4 text-right"><Button size="sm" variant="outline" onClick={() => editProduct(product)}>Edit</Button></td></tr>)}</tbody></table></div></Card>

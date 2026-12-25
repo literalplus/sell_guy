@@ -52,7 +52,7 @@ describe('browser persistence and drawer reversals', () => {
   });
 
   it('keeps price snapshots and drawer deltas consistent when a product price changes', () => {
-    const product: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true };
+    const product: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true, revision: 0 };
     let state = addProductToCart(createInitialState(), product, null);
     state = addProductToCart(state, { ...product, price_cents: 700 }, null);
     state = addProductToCart(state, { ...product, price_cents: 700 }, null);
@@ -62,7 +62,7 @@ describe('browser persistence and drawer reversals', () => {
   });
 
   it('prevents duplicate change donations in concurrent transactions', async () => {
-    const product: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true };
+    const product: Product = { id: 1, name: 'Drink', display_name: null, price_cents: 500, position: 0, color: 'olive', enabled: true, revision: 0 };
     const initial = await updateState(() => addProductToCart(createInitialState(), product, null));
     const cartUuid = initial.active_cart.cart_uuid;
     const attempts = await Promise.allSettled([

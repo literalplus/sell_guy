@@ -30,7 +30,7 @@ pub async fn runtime_config(State(state): State<AppState>) -> Json<crate::config
 
 pub async fn list_products(State(state): State<AppState>) -> Result<Json<Vec<Product>>, ApiError> {
     let products = sqlx::query_as::<_, Product>(
-        "SELECT id, name, display_name, price_cents, position, color, enabled FROM products ORDER BY position, id"
+        "SELECT id, name, display_name, price_cents, position, color, enabled, revision FROM products ORDER BY position, id"
     ).fetch_all(&state.pool).await?;
     Ok(Json(products))
 }
@@ -41,7 +41,7 @@ pub async fn create_product(
 ) -> Result<impl IntoResponse, ApiError> {
     validate_product(&input).map_err(ApiError::BadRequest)?;
     let product = sqlx::query_as::<_, Product>(
-        "INSERT INTO products (name, display_name, price_cents, position, color, enabled) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, display_name, price_cents, position, color, enabled"
+        "INSERT INTO products (name, display_name, price_cents, position, color, enabled) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, display_name, price_cents, position, color, enabled, revision"
     ).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.color).bind(input.enabled)
         .fetch_one(&state.pool).await?;
     Ok((StatusCode::CREATED, Json(product)))
@@ -59,9 +59,14 @@ pub async fn update_product(
             "expected position cannot be negative".into(),
         ));
     }
+    if update.expected_revision < 0 {
+        return Err(ApiError::BadRequest(
+            "expected revision cannot be negative".into(),
+        ));
+    }
     let product = sqlx::query_as::<_, Product>(
-        "UPDATE products SET name = $2, display_name = $3, price_cents = $4, position = $5, color = $6, enabled = $7 WHERE id = $1 AND position = $8 RETURNING id, name, display_name, price_cents, position, color, enabled"
-    ).bind(id).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.color).bind(input.enabled).bind(update.expected_position)
+        "UPDATE products SET name = $2, display_name = $3, price_cents = $4, position = $5, color = $6, enabled = $7, revision = revision + 1 WHERE id = $1 AND position = $8 AND revision = $9 RETURNING id, name, display_name, price_cents, position, color, enabled, revision"
+    ).bind(id).bind(input.name.trim()).bind(input.display_name).bind(input.price_cents).bind(input.position).bind(input.color).bind(input.enabled).bind(update.expected_position).bind(update.expected_revision)
         .fetch_optional(&state.pool).await?;
     let Some(product) = product else {
         let exists: bool =
@@ -70,7 +75,10 @@ pub async fn update_product(
                 .fetch_one(&state.pool)
                 .await?;
         return Err(if exists {
-            ApiError::Conflict("product order changed; reopen the product before saving".into())
+            ApiError::Conflict(
+                "product changed elsewhere; cancel this edit and reopen it to review current values"
+                    .into(),
+            )
         } else {
             ApiError::NotFound
         });
@@ -175,7 +183,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires SELL_GUY_TEST_DATABASE_URL pointing to a disposable PostgreSQL database"]
-    async fn product_edit_rejects_a_stale_reordered_position() {
+    async fn product_edit_rejects_stale_position_and_revision() {
         let url = std::env::var("SELL_GUY_TEST_DATABASE_URL").expect("test database URL required");
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
@@ -183,12 +191,12 @@ mod tests {
             .await
             .unwrap();
         sqlx::query(
-            "CREATE TEMP TABLE products (id integer PRIMARY KEY, name text NOT NULL, display_name text, price_cents bigint NOT NULL, position integer NOT NULL, color text NOT NULL, enabled boolean NOT NULL)",
+            "CREATE TEMP TABLE products (id integer PRIMARY KEY, name text NOT NULL, display_name text, price_cents bigint NOT NULL, position integer NOT NULL, color text NOT NULL, enabled boolean NOT NULL, revision bigint NOT NULL DEFAULT 0)",
         )
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO products VALUES (1, 'Tea', NULL, 100, 3, 'olive', true)")
+        sqlx::query("INSERT INTO products (id, name, display_name, price_cents, position, color, enabled) VALUES (1, 'Tea', NULL, 100, 3, 'olive', true)")
             .execute(&pool)
             .await
             .unwrap();
@@ -218,7 +226,7 @@ mod tests {
             jwks_uri: Arc::new(String::new()),
             jwks_refresh: Arc::new(tokio::sync::Mutex::new(None)),
         };
-        let update = |expected_position, position| ProductUpdate {
+        let update = |expected_position, expected_revision, position| ProductUpdate {
             product: ProductInput {
                 name: "Edited".into(),
                 display_name: None,
@@ -228,9 +236,10 @@ mod tests {
                 enabled: true,
             },
             expected_position,
+            expected_revision,
         };
         assert!(matches!(
-            update_product(State(state.clone()), Path(1), Json(update(0, 0))).await,
+            update_product(State(state.clone()), Path(1), Json(update(0, 0, 0))).await,
             Err(ApiError::Conflict(_))
         ));
         let unchanged: (String, i32) =
@@ -239,12 +248,17 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(unchanged, ("Tea".into(), 3));
-        let Json(updated) = update_product(State(state.clone()), Path(1), Json(update(3, 3)))
+        let Json(updated) = update_product(State(state.clone()), Path(1), Json(update(3, 0, 3)))
             .await
             .unwrap();
         assert_eq!((updated.name.as_str(), updated.position), ("Edited", 3));
+        assert_eq!(updated.revision, 1);
         assert!(matches!(
-            update_product(State(state), Path(2), Json(update(0, 0))).await,
+            update_product(State(state.clone()), Path(1), Json(update(3, 0, 3))).await,
+            Err(ApiError::Conflict(_))
+        ));
+        assert!(matches!(
+            update_product(State(state), Path(2), Json(update(0, 0, 0))).await,
             Err(ApiError::NotFound)
         ));
     }

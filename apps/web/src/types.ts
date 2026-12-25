@@ -59,6 +59,7 @@ export interface Product {
   position: number;
   color: ProductColor;
   enabled: boolean;
+  revision: number;
 }
 
 export type ProductColor =
