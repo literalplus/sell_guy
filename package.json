@@ -2,7 +2,7 @@
   "name": "sell-guy",
   "version": "1.0.0",
   "private": true,
-  "packageManager": "pnpm@12.30.1",
+  "packageManager": "pnpm@12.31.0",
   "scripts": {
     "dev": "nx run-many -t serve --projects=web,api --parallel",
     "build": "nx run-many -t build --projects=web,api",
