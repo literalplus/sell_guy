@@ -5,6 +5,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev postgresql-client ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && npm uninstall --global pnpm \
-    && npm install --global --allow-scripts=pnpm pnpm@12.30.1
+    && npm install --global --allow-scripts=pnpm pnpm@12.31.0
 
 USER node
